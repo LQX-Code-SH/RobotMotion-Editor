@@ -105,6 +105,20 @@ test('旧桥接只有 for 时仍能按类型兼容', async () => {
     client.close();
 });
 
+test('cameraService 发送受限服务控制请求', async () => {
+    const { client, ws } = await connect();
+    const ack = client.cameraService('head', 'restart');
+    const sent = ws.sent.at(-1);
+
+    assert.equal(sent.type, 'camera_service');
+    assert.equal(sent.camera, 'head');
+    assert.equal(sent.action, 'restart');
+    ws.emit({ type: 'ack', for: 'camera_service', requestId: sent.requestId, accepted: true });
+
+    assert.equal((await ack).accepted, true);
+    client.close();
+});
+
 test('旧连接回调不会污染新连接状态', async () => {
     const first = await connect('ws://first');
     first.client.close();

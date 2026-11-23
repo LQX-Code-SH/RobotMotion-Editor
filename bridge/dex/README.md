@@ -165,7 +165,7 @@ SDK 关节与 URDF 命名不同，映射表见 [`models/tienkung_dex/joint_map.p
 |---|---|---|
 | 8081 | 控制 | 接受全部消息，向后兼容单连接客户端 |
 | 8082 | 状态 | 只读；`enable` 等控制消息返回 `readonly` |
-| 8083 | 相机 | 只读；承载 `camera_list/subscribe/unsubscribe` 与 `camera_frame` |
+| 8083 | 相机 | `camera_list/subscribe/unsubscribe/service` 与 `camera_frame`；`camera_service` 可启动/重启白名单相机服务 |
 
 三个端口复用同一套 JSON 协议，`welcome.channel` 标出当前通道，`welcome` 同时携带
 `wsPort/statusPort/cameraPort/beaconPort`，便于前端直接据此建立三条连接。
@@ -184,6 +184,7 @@ SDK 关节与 URDF 命名不同，映射表见 [`models/tienkung_dex/joint_map.p
 | C→R | `camera_list` | - | 获取相机列表 |
 | C→R | `camera_subscribe` | `camera`, `fps` | 订阅相机推流 |
 | C→R | `camera_unsubscribe` | `camera` | 取消订阅 |
+| C→R | `camera_service` | `camera`, `action: start\|restart` | 启动/重启该相机对应的 systemd 服务（仅允许四路白名单，3s 节流；需安装包提供的 sudoers 规则） |
 | R→C | `cameras` | `cameras: [{id, topic, type}]` | 相机列表 |
 | R→C | `camera_frame` | `camera, format:'jpeg', width, height, stamp, bytes, data(base64)` | 视频帧 |
 

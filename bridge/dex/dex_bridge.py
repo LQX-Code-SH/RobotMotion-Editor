@@ -123,7 +123,27 @@ CHANNEL_CAMERA = 'camera'
 BROADCAST_STATUS = (CHANNEL_CONTROL, CHANNEL_STATUS)
 
 STATUS_CHANNEL_TYPES = {'hello', 'get_status'}
-CAMERA_CHANNEL_TYPES = {'hello', 'get_status', 'camera_list', 'camera_subscribe', 'camera_unsubscribe'}
+CAMERA_CHANNEL_TYPES = {
+    'hello', 'get_status', 'camera_list', 'camera_subscribe', 'camera_unsubscribe',
+    'camera_service',
+}
+
+# 网页手动启动/重启相机服务：只允许这些固定映射，不接受任意服务名。
+CAMERA_SERVICES = {
+    'head': 'orbbec_head.service',
+    'waist': 'orbbec_waist.service',
+    'wrist_left': 'realsense_wrist_left.service',
+    'wrist_right': 'realsense_wrist_right.service',
+}
+
+
+async def run_service_command(action, service):
+    """执行 sudo -n systemctl <action> <service>；返回 (returncode, 输出)。"""
+    proc = await asyncio.create_subprocess_exec(
+        'sudo', '-n', '/usr/bin/systemctl', action, service,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
+    return proc.returncode, (stderr or stdout).decode('utf-8', 'replace').strip()
 
 
 # ============================================================
@@ -518,6 +538,7 @@ class DexBridge:
         self.executor = None
         self._camera_pending = {}   # ws -> 上一帧是否仍在发送（帧推送背压）
         self._camera_dropped = {}   # ws -> 因背压丢弃的帧数（诊断用）
+        self._service_actions = {}  # camera -> 上次启动/重启的时间戳（节流）
 
         self.log = print
         self.robot = None
@@ -527,32 +548,71 @@ class DexBridge:
         self._setup_backends()
 
     @staticmethod
-    def _local_ipv4_addresses():
-        """枚举本机网卡的 IPv4 地址（不引入第三方依赖）。"""
+    def _interface_ipv4(name):
         import fcntl
         import struct
 
-        addrs = []
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            for _, name in socket.if_nameindex():
-                try:
-                    packed = fcntl.ioctl(
-                        sock.fileno(), 0x8915,  # SIOCGIFADDR
-                        struct.pack('256s', name.encode('utf-8')[:15]))
-                except OSError:
-                    continue
-                addrs.append(socket.inet_ntoa(packed[20:24]))
+            packed = fcntl.ioctl(
+                sock.fileno(), 0x8915,  # SIOCGIFADDR
+                struct.pack('256s', name.encode('utf-8')[:15]))
+            return socket.inet_ntoa(packed[20:24])
+        except OSError:
+            return None
         finally:
             sock.close()
+
+    @staticmethod
+    def _is_virtual_iface(name):
+        return name == 'lo' or name.startswith(
+            ('docker', 'veth', 'br-', 'virbr', 'tun', 'tap', 'dummy', 'p2p'))
+
+    @staticmethod
+    def _default_route_ifaces():
+        """从 /proc/net/route 取默认路由网卡（不依赖 ip 命令）。"""
+        names = []
+        try:
+            with open('/proc/net/route', encoding='ascii') as fh:
+                next(fh, None)
+                for line in fh:
+                    fields = line.split()
+                    # destination 与 mask 均为 0 表示默认路由
+                    if len(fields) >= 2 and fields[1] == '00000000' and fields[0] not in names:
+                        names.append(fields[0])
+        except OSError:
+            pass
+        return names
+
+    @classmethod
+    def _ready_network_addresses(cls):
+        """返回真正可用于 DDS 的IPv4：默认路由网卡优先，排除 docker 等虚拟网卡。
+
+        开机时 docker0 往往先拿到 172.17.x.x；若只判断"任意全局 IPv4"会误判为
+        网络已就绪，而此时业务网卡还在 DHCP 配置中，Fast DDS 枚举不到可用接口，
+        随后永久失去 UDP 传输。
+        """
+        ifaces = cls._default_route_ifaces()
+        if not ifaces:
+            try:
+                ifaces = [name for _, name in socket.if_nameindex()
+                          if not cls._is_virtual_iface(name)]
+            except OSError:
+                ifaces = []
+        addrs = []
+        for name in ifaces:
+            if cls._is_virtual_iface(name):
+                continue
+            ip = cls._interface_ipv4(name)
+            if ip and not ip.startswith('127.'):
+                addrs.append(f'{name}={ip}')
         return addrs
 
     def _wait_for_ipv4(self, timeout_s=120.0, interval_s=0.5):
-        """等本机有非环回 IPv4 后再初始化 DDS。
+        """等默认路由网卡（或至少一张真实网卡）拿到 IPv4 后再初始化 DDS。
 
         Fast DDS 只在构造 UDPv4 transport 时枚举一次网卡：若此刻网卡尚未配好
-        IP（开机自启动常见，本服务可能早于 NetworkManager 抢到 IP），所有候选
-        接口会被 netmask 规则过滤掉，日志打印
+        IP，候选接口会被 netmask 规则全部过滤掉，日志打印
         ``[TRANSPORT_UDPV4 Error] All whitelist interfaces were filtered out``，
         并且**不会重试**。结果是该进程的节点不在 ROS 图里、相机帧和关节状态
         全部静默，而 WebSocket 侧一切正常，很难被发现。这里在 rclpy.init 之前
@@ -562,7 +622,7 @@ class DexBridge:
         started = time.monotonic()
         while True:
             try:
-                addrs = [a for a in self._local_ipv4_addresses() if not a.startswith('127.')]
+                addrs = self._ready_network_addresses()
             except Exception as exc:
                 self.log(f'[bridge] 网卡枚举失败，跳过网络等待：{exc}')
                 return True
@@ -619,7 +679,8 @@ class DexBridge:
 
         def dds_selfcheck():
             # DDS 传输残缺时进程照常运行、WS 照常应答，只是 ROS 图里什么都看不到，
-            # 表现为网页相机黑屏且关节状态全空。留一条可检索的日志避免静默失联。
+            # 表现为网页相机黑屏且关节状态全空。此时退出进程，交给 systemd 的
+            # Restart=on-failure 自动拉起；只打日志会让服务一直"假活"。
             time.sleep(8.0)
             try:
                 topics = self.ros_node.get_topic_names_and_types()
@@ -628,12 +689,14 @@ class DexBridge:
             except Exception as exc:
                 self.log(f'[ros] DDS 自检异常：{exc}')
                 return
-            if not topics and len(nodes) <= 1:
-                self.log('[ros] 警告：ROS 图为空，DDS 传输可能未建立'
-                         '（检查网卡就绪 / "All whitelist interfaces were filtered out"）')
-            else:
-                self.log(f'[ros] DDS 自检：话题 {len(topics)} 个，节点 {len(nodes)} 个，'
-                         f'头部相机发布端 {pubs} 个')
+            # 正常开机时 ROS 图里有几十上百个节点；只剩自己说明 DDS 传输没建立。
+            # 这里不能用"话题为空"判断：残缺的 DDS 也能看到自身的参数话题。
+            if len(nodes) <= 1:
+                self.log(f'[ros] 警告：ROS 图中只有桥接自身（话题 {len(topics)}），'
+                         'DDS 传输未建立（网卡就绪 / whitelist 问题），退出等待自动重启')
+                os._exit(3)
+            self.log(f'[ros] DDS 自检：话题 {len(topics)} 个，节点 {len(nodes)} 个，'
+                     f'头部相机发布端 {pubs} 个')
 
         threading.Thread(target=dds_selfcheck, daemon=True).start()
 
@@ -955,6 +1018,34 @@ class DexBridge:
             self.cameras.unsubscribe(camera, token)
             await send_ack({'type': 'ack', 'for': 'camera_unsubscribe',
                             'camera': camera, 'accepted': True})
+            return
+
+        if kind == 'camera_service':
+            camera = msg.get('camera')
+            action = msg.get('action')
+            service = CAMERA_SERVICES.get(camera)
+            ok, reason = False, None
+            if service is None:
+                reason = f'未知相机 {camera}'
+            elif action not in ('start', 'restart'):
+                reason = '仅支持 start / restart'
+            else:
+                now = time.monotonic()
+                if now - self._service_actions.get(camera, 0) < 3:
+                    reason = '操作过于频繁，请稍后再试'
+                else:
+                    self._service_actions[camera] = now
+                    try:
+                        code, output = await run_service_command(action, service)
+                        ok = code == 0
+                        reason = None if ok else (output or f'systemctl 退出码 {code}')
+                    except Exception as exc:
+                        reason = f'执行失败：{exc}'
+            self.log(f'[camera] {action or "?"} {service or camera}: '
+                     f'{"ok" if ok else reason}')
+            await send_ack({'type': 'ack', 'for': 'camera_service',
+                            'camera': camera, 'action': action, 'service': service,
+                            'accepted': ok, 'reason': reason})
             return
 
         await send_ack({'type': 'error', 'code': 'unknown_type',

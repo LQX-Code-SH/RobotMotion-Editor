@@ -55,6 +55,12 @@ fi
 
 chmod 755 /usr/bin/robot-editor 2>/dev/null || true
 
+if [ -f /etc/sudoers.d/robot-editor-camera ]; then
+    chmod 440 /etc/sudoers.d/robot-editor-camera 2>/dev/null || true
+    visudo -c -f /etc/sudoers.d/robot-editor-camera >/dev/null 2>&1 || \
+        echo "robot-editor: 警告：相机服务 sudoers 规则校验失败，网页启动按钮不可用" >&2
+fi
+
 cat <<EOF
 
 robot-editor 已安装。

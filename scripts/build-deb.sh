@@ -47,11 +47,14 @@ install -m 644 "$ROOT"/bridge/dex/requirements.txt "$STAGE/opt/robot-editor/dex/
 install -m 644 "$ROOT"/bridge/dex/README.md "$STAGE/opt/robot-editor/dex/README.md" 2>/dev/null || true
 
 # ---- 配置 / 命令 / 服务 ----
-install -d -m 755 "$STAGE/etc/robot-editor" "$STAGE/usr/bin" \
+install -d -m 755 "$STAGE/etc/robot-editor" "$STAGE/etc/sudoers.d" "$STAGE/usr/bin" \
     "$STAGE/usr/lib/systemd/system" "$STAGE/usr/share/doc/robot-editor"
 install -m 644 "$ROOT/packaging/robot-editor.conf" "$STAGE/etc/robot-editor/bridge.conf"
 install -m 755 "$ROOT/packaging/robot-editor" "$STAGE/usr/bin/robot-editor"
 install -m 644 "$ROOT/packaging/USAGE.md" "$STAGE/usr/share/doc/robot-editor/USAGE.md"
+sed "s|@RUN_USER@|${RUN_USER}|g" "$ROOT/packaging/deb/robot-editor-camera.sudoers" \
+    > "$STAGE/etc/sudoers.d/robot-editor-camera"
+chmod 440 "$STAGE/etc/sudoers.d/robot-editor-camera"
 sed "s|@RUN_USER@|${RUN_USER}|g" "$ROOT/packaging/robot-editor.service" \
     > "$STAGE/usr/lib/systemd/system/robot-editor.service"
 chmod 644 "$STAGE/usr/lib/systemd/system/robot-editor.service"

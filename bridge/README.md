@@ -33,7 +33,7 @@ station.js (操作站网关, :8090)
 |---|---|---|---|
 | 8081 | WebSocket | 控制通道 | 接受全部消息；网页端默认连接此端口 |
 | 8082 | WebSocket | 状态通道 | 只读：`hello` / `get_status` + 周期 `status`；其余消息返回 `readonly` |
-| 8083 | WebSocket | 相机通道 | 只读：`camera_list` / `camera_subscribe` / `camera_unsubscribe`（Node 版不监听） |
+| 8083 | WebSocket | 相机通道 | `camera_list` / `camera_subscribe` / `camera_unsubscribe` / `camera_service`（启动或重启指定相机服务；Node 版不监听） |
 | 45678 | UDP | 设备发现 | 信标广播与 `discover` 探测 |
 | 8090 | HTTP/WS | station 网关 | 设备列表、部署 API、WS 代理 |
 | 22 | TCP | SSH | 管理器 / 脚本安装与运维时使用，可自定义 |

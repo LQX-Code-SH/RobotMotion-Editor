@@ -268,6 +268,11 @@ export class RobotBridgeClient {
         return this.request('camera_unsubscribe', { camera });
     }
 
+    /** 启动/重启某路相机对应的 systemd 服务。 */
+    cameraService(camera, action = 'restart') {
+        return this.request('camera_service', { camera, action });
+    }
+
     close() {
         this._generation += 1;
         if (this.ws) {

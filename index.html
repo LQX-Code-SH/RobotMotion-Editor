@@ -3826,6 +3826,56 @@
             opacity: 0.7;
         }
 
+        .camera-menu-row {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .camera-menu-row .camera-menu-item {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .camera-menu-service {
+            flex: 0 0 auto;
+            padding: 3px 7px;
+            border: 1px solid rgba(10, 132, 255, 0.45);
+            border-radius: 5px;
+            background: rgba(10, 132, 255, 0.12);
+            color: #0A84FF;
+            font-size: 10px;
+            cursor: pointer;
+        }
+
+        .camera-menu-service:hover:not(:disabled) {
+            background: rgba(10, 132, 255, 0.24);
+        }
+
+        .camera-menu-service:disabled {
+            opacity: 0.55;
+            cursor: wait;
+        }
+
+        .robot-camera-overlay-action {
+            margin-top: 10px;
+            padding: 6px 12px;
+            border: 1px solid rgba(255, 255, 255, 0.35);
+            border-radius: 6px;
+            background: rgba(10, 132, 255, 0.18);
+            color: #fff;
+            font-size: 11px;
+            cursor: pointer;
+        }
+
+        .robot-camera-overlay-action[hidden] {
+            display: none;
+        }
+
+        .robot-camera-overlay-action:hover:not(:disabled) {
+            background: rgba(10, 132, 255, 0.35);
+        }
+
         .robot-camera-panel {
             position: fixed;
             right: 16px;

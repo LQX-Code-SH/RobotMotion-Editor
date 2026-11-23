@@ -1,0 +1,10 @@
+# 由 robot-editor 安装包生成：允许桥接用户按网页指令启停指定相机服务。
+# 仅列出相机服务，不开放任意 systemctl 命令；构建时替换 @RUN_USER@。
+@RUN_USER@ ALL=(root) NOPASSWD: /usr/bin/systemctl start orbbec_head.service, \
+    /usr/bin/systemctl restart orbbec_head.service, \
+    /usr/bin/systemctl start orbbec_waist.service, \
+    /usr/bin/systemctl restart orbbec_waist.service, \
+    /usr/bin/systemctl start realsense_wrist_left.service, \
+    /usr/bin/systemctl restart realsense_wrist_left.service, \
+    /usr/bin/systemctl start realsense_wrist_right.service, \
+    /usr/bin/systemctl restart realsense_wrist_right.service

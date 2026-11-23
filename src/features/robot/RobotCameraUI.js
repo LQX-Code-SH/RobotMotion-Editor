@@ -41,6 +41,9 @@ export class RobotCameraUI {
 
         /** cameraId -> true（有帧）/ false（无帧）/ undefined（未知） */
         this.availability = new Map();
+        this._serviceBusy = new Set();
+        this._serviceAttempted = new Set();
+        this._serviceRetryTimer = null;
 
         this._subscribedCamera = null;
         this._watchdog = null;
@@ -56,6 +59,7 @@ export class RobotCameraUI {
         this._overlay = null;
         this._overlayTitle = null;
         this._overlayDetail = null;
+        this._overlayAction = null;
         this._titleEl = null;
         this._fpsEl = null;
         this._frames = 0;
@@ -98,6 +102,10 @@ export class RobotCameraUI {
             this.cameras = [];
             this.selected = null;
             this.availability.clear();
+            this._serviceBusy.clear();
+            this._serviceAttempted.clear();
+            clearTimeout(this._serviceRetryTimer);
+            this._serviceRetryTimer = null;
             this._closeMenu();
             this._updateButton();
             return;
@@ -398,6 +406,10 @@ export class RobotCameraUI {
             const state = this.availability.get(camera.id);
             const unavailable = state === false;
             const pending = this._probing && state === undefined;
+            const busy = this._serviceBusy.has(camera.id);
+
+            const row = document.createElement('div');
+            row.className = 'camera-menu-row';
 
             const item = document.createElement('button');
             item.type = 'button';
@@ -415,7 +427,7 @@ export class RobotCameraUI {
             const tag = document.createElement('span');
             tag.className = 'camera-menu-tag';
             tag.textContent = unavailable
-                ? '未启动'
+                ? (busy ? '启动中…' : '未启动')
                 : pending
                     ? '检测中…'
                     : (camera.transport || camera.id);
@@ -425,7 +437,60 @@ export class RobotCameraUI {
                 this.select(camera.id);
                 this._closeMenu();
             });
-            list.appendChild(item);
+            row.appendChild(item);
+
+            if (unavailable) {
+                const start = document.createElement('button');
+                start.type = 'button';
+                start.className = 'camera-menu-service';
+                start.textContent = busy
+                    ? '启动中…'
+                    : (this._serviceAttempted.has(camera.id) ? '重启' : '启动');
+                start.disabled = busy;
+                start.title = `启动或重启 ${this._label(camera.id)} 对应的相机服务`;
+                start.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    this._startCameraService(camera.id);
+                });
+                row.appendChild(start);
+            }
+            list.appendChild(row);
+        }
+    }
+
+    /** 通过桥接重启该路相机对应的 systemd 服务，成功后重新探测。 */
+    async _startCameraService(cameraId) {
+        if (this._serviceBusy.has(cameraId)) return;
+        this._serviceBusy.add(cameraId);
+        this._renderMenu();
+        this._updateOverlayAction();
+        try {
+            const ack = await this.client.cameraService(cameraId, 'restart');
+            if (ack?.accepted) {
+                this._serviceAttempted.add(cameraId);
+                this.availability.delete(cameraId);
+                this.log('system', `已重启 ${this._label(cameraId)} 相机服务，正在等待画面…`);
+                clearTimeout(this._serviceRetryTimer);
+                // 相机服务从 restart 到重新出帧常需数秒，探测三次避免误报"仍未启动"。
+                let attempts = 0;
+                const retry = () => {
+                    this._serviceRetryTimer = null;
+                    if (!this.connected || this.availability.get(cameraId) === true) return;
+                    if (attempts++ >= 3) return;
+                    this._lastProbeAt = 0;
+                    this._probePromise = this._probeAll();
+                    this._serviceRetryTimer = setTimeout(retry, 3500);
+                };
+                this._serviceRetryTimer = setTimeout(retry, 4000);
+            } else {
+                this.log('warning', `启动 ${this._label(cameraId)} 相机服务失败：${ack?.reason || '未知原因'}`);
+            }
+        } catch (err) {
+            this.log('error', `启动 ${this._label(cameraId)} 相机服务异常：${err?.message || err}`);
+        } finally {
+            this._serviceBusy.delete(cameraId);
+            this._renderMenu();
+            this._updateOverlayAction();
         }
     }
 
@@ -462,7 +527,15 @@ export class RobotCameraUI {
         overlay.hidden = true;
         const overlayTitle = document.createElement('strong');
         const overlayDetail = document.createElement('span');
-        overlay.append(overlayTitle, overlayDetail);
+        const overlayAction = document.createElement('button');
+        overlayAction.type = 'button';
+        overlayAction.className = 'robot-camera-overlay-action';
+        overlayAction.hidden = true;
+        overlayAction.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (this.selected) this._startCameraService(this.selected);
+        });
+        overlay.append(overlayTitle, overlayDetail, overlayAction);
         body.append(img, overlay);
 
         panel.append(head, body);
@@ -474,6 +547,7 @@ export class RobotCameraUI {
         this._overlay = overlay;
         this._overlayTitle = overlayTitle;
         this._overlayDetail = overlayDetail;
+        this._overlayAction = overlayAction;
         this._titleEl = title;
         this._fpsEl = fps;
     }
@@ -483,10 +557,24 @@ export class RobotCameraUI {
         this._overlayTitle.textContent = title;
         this._overlayDetail.textContent = detail;
         this._overlay.hidden = false;
+        this._updateOverlayAction();
     }
 
     _hideOverlay() {
-        if (this._overlay) this._overlay.hidden = true;
+        if (!this._overlay) return;
+        this._overlay.hidden = true;
+        if (this._overlayAction) this._overlayAction.hidden = true;
+    }
+
+    _updateOverlayAction() {
+        if (!this._overlayAction) return;
+        const id = this.selected;
+        const busy = this._serviceBusy.has(id);
+        this._overlayAction.hidden = !this.visible || !id || this.availability.get(id) !== false;
+        this._overlayAction.disabled = busy;
+        this._overlayAction.textContent = busy
+            ? '启动中…'
+            : (this._serviceAttempted.has(id) ? '重启相机服务' : '启动相机服务');
     }
 
     _updatePanelTitle() {

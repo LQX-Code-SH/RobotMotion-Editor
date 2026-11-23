@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +132,7 @@ class BridgeProtocolTest(unittest.TestCase):
         bridge.clients = {}
         bridge._camera_pending = {}
         bridge._camera_dropped = {}
+        bridge._service_actions = {}
         bridge.send = FakeWS.send
         bridge.broadcast = lambda payload, **_kwargs: self._broadcast(bridge, payload)
         return bridge
@@ -186,6 +188,57 @@ class BridgeProtocolTest(unittest.TestCase):
 
         codes = [msg.get('code') for msg in ws.sent if msg.get('type') == 'error']
         self.assertIn('bad_message', codes)
+
+    def test_camera_service_rejects_unknown_camera(self):
+        bridge = self.make_bridge()
+        ws = FakeWS()
+
+        asyncio.run(bridge.handle(ws, id(ws), {
+            'type': 'camera_service', 'camera': 'evil', 'action': 'restart',
+        }))
+
+        ack = ws.sent[-1]
+        self.assertFalse(ack['accepted'])
+        self.assertIn('未知相机', ack['reason'])
+
+    def test_camera_service_restarts_allowlisted_service(self):
+        bridge = self.make_bridge()
+        ws = FakeWS()
+
+        async def ok(action, service):
+            return 0, ''
+
+        with mock.patch.object(dex_bridge, 'run_service_command', new=ok):
+            asyncio.run(bridge.handle(ws, id(ws), {
+                'type': 'camera_service', 'camera': 'waist', 'action': 'restart',
+            }))
+
+        ack = ws.sent[-1]
+        self.assertTrue(ack['accepted'])
+        self.assertEqual(ack['service'], 'orbbec_waist.service')
+        self.assertEqual(ack['action'], 'restart')
+
+    def test_camera_service_reports_failure_and_throttles(self):
+        bridge = self.make_bridge()
+        ws = FakeWS()
+
+        async def failed(action, service):
+            return 4, 'permission denied'
+
+        with mock.patch.object(dex_bridge, 'run_service_command', new=failed):
+            asyncio.run(bridge.handle(ws, id(ws), {
+                'type': 'camera_service', 'camera': 'head', 'action': 'start',
+            }))
+            first = ws.sent[-1]
+            asyncio.run(bridge.handle(ws, id(ws), {
+                'type': 'camera_service', 'camera': 'head', 'action': 'start',
+            }))
+            second = ws.sent[-1]
+
+        self.assertFalse(first['accepted'])
+        self.assertIn('permission denied', first['reason'])
+        self.assertFalse(second['accepted'])
+        self.assertIn('频繁', second['reason'])
 
 
 if __name__ == '__main__':
