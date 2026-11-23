@@ -829,7 +829,7 @@ class InstallerApp(tk.Tk if tk else object):
 
         self.log("system", "▶ apt 安装")
         apt = (
-            "env DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            "env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "
             "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "
             f"{shlex.quote(remote_deb)}"
         )
@@ -849,7 +849,8 @@ class InstallerApp(tk.Tk if tk else object):
                     shown += 1
         if code != 0:
             raise RuntimeError(
-                f"apt 安装失败（code {code}），可在机器人上手动执行：sudo apt install {remote_deb}")
+                f"apt 安装失败（code {code}），可在机器人上手动执行："
+                f"sudo apt install --allow-downgrades {remote_deb}")
 
         installed = installer.installed_version(service)
         self.log("system", f"✓ apt 安装  {service} {installed or ''}".rstrip())
