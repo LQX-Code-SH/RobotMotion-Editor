@@ -228,7 +228,7 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 | 类型名 | 机型 | 通道 | 单位 / 协议 | jointMap 来源 |
 |---|---|---|---|---|
 | `inspire-13-code` | Dex | 13 | 0.1° 角码，逐通道上下限（`INSPIRE_CHANNELS`） | `hands_joint_map('inspire')` |
-| `brainco-6-raw` | Dex | 6 | 1~1000 电机码 | `hands_joint_map('brainco')` |
+| `brainco-6-raw` | Dex | 6 | 1~1000 电机码（0 为合法反馈=全伸） | `hands_joint_map('brainco')` |
 | `pro-6-norm` | Pro | 6 | `JointState` 归一化 0..1 | Pro 侧 6 关节名 |
 | `walker-6-mcp` | S2 / C1 | 6 | `JointCommand`，短名 | `left_thumb_swing` 等压缩通道 |
 | `pgc-gripper` | S2 | 1 | `GripCmd` 行程标量 | 单元素（复用现有数组路径） |
@@ -268,6 +268,53 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 - **夹爪 `pgc-gripper` 无需专门的标量分支**（实施中修正了原判断）：`jointMap` 为单元素时，现有数组路径把单值 0..1 按夹爪关节 lower/upper 映射为开合角，语义正确。桥接侧 `backend.py` 的 `_GripperHands` 负责把归一化值转成 `GripCmd`。已加单测 `pgc-gripper single channel uses the existing array path` 固化此约定
 
 **校验时机**：握手（防错配）→ 预览变体切换（重校验）→ 下发前（通道数一致性，见 `RobotConnectionUI.js:474-488`）。
+
+### 4.2.2 强脑手（BrainCo Revo2）真机适配口径（2026-11-25）
+
+真机已从因时 RH56 换成强脑 Revo2，实测接口与口径：
+
+| 项 | 值 |
+|---|---|
+| 驱动节点 | `/brinco_hand/{left,right}_hand`（注意厂商拼写是 brinco） |
+| 指令 | `/left_hand/set_motor_multi`、`/right_hand/set_motor_multi`（`brainco_hand_msgs/msg/SetMotorMulti`，mode=1 位置） |
+| 反馈 | `/left_hand/motor_status`、`/right_hand/motor_status`（`MotorStatus.positions`，约 30Hz，QoS RELIABLE/VOLATILE） |
+| 通道顺序 | `thumb_flex / thumb_rotate / index / middle / ring / pinky` |
+| 指令域 | 1~1000（1=完全伸直，1000=完全弯曲） |
+| 反馈域 | 0~1000；**0 是合法全伸**，**65535 是空闲/忙无效帧** |
+| 服务 | 同名 `set_motor_multi` srv 与 `get_device_info` srv；桥接走 msg 话题 |
+
+桥接侧适配要点（`bridge/dex/models/tienkung_dex/dex_hands.py`）：
+
+1. **auto 探测按 ROS 图判断**：真机同时安装 `inspire_hand_msgs` 与 `brainco_hand_msgs`，"包能 import"不能区分手型。`detect_hand_vendor()` 以指令话题的**订阅者数量**为准（订阅者就是驱动进程），探测不到才回退到包探测。
+2. **反馈解析必须走 `_to_list`**：驱动用 numpy 构造消息时 `positions` 是 ndarray，`value or []` 会抛 "truth value of an array is ambiguous"，回调被静默吞掉、状态永远停在初值（真机实测复现）。0 保留、>1000 视为无效并保留上一有效值。
+3. **未收到反馈时也返回完整通道数**（6 / 13），避免前端按 1 个通道换算。
+4. **显式 `--hand brainco` 初始化失败只降级手部**，不阻断上肢与相机。
+
+默认配置（真机现状，换手后必须同步）：
+
+- `robot/walker-tienkung-dex/profile.json`：`assets.urdf` 与 `assets.variants[brainco].default` 指向 brainco；`bridge.deploy.hand = "brainco"`。
+- `packaging/robot-editor.conf`：`BRIDGE_HAND=brainco`（安装后落 `/etc/robot-editor/bridge.conf`）。
+- `bridge/deploy/manifest.json` 由 profile 生成，`tienkung_dex.config.BRIDGE_HAND` 自动跟随。
+
+前端自动对齐：`validateEndEffector()` 发现真机 `hands.type` 不在预览变体清单时，调用 `RobotCatalogUI.selectByEndEffectorType()` 切到同机型的匹配变体（`pickEndEffectorEntry()` 优先同 model），切换后重新校验；找不到匹配才保持"禁用手部、上肢可用"。手部关节（含 URDF mimic 的 distal/dip）不再参与 `validateJointMatch()`，避免假告警。
+
+**启动期自动识别（无感换手）**
+
+换手必须关机，因此手型只在启动阶段判定一次，不做运行期巡检/热切换：
+
+1. `BRIDGE_HAND=auto`（出厂默认）：`detect_hand_vendor()` 立即探测一次，未命中则每 0.5s 重试，
+   总窗口 `--hand-probe-timeout`（默认 45s）。真机实测手部驱动比桥接晚约 21s 起来
+   （`hand_dispatch.launch.py` 11:44:10 → `brainco_hand` 11:44:26，桥接 11:44:05），窗口有 2 倍余量。
+2. 命中即建；超时则 `NoHands`（手部禁用、上肢与相机照常），**不再回退到"消息包可导入"探测**
+   ——两套包常同时安装，那种回退必然偏向 BrainCo，换手后会静默用错协议。
+3. 两套消息包都没装（无手机型）时直接跳过探测，不白等窗口。
+4. 等待用 `threading.Event` 实现，SIGTERM 立即打断，避免 `robot-editor stop/restart` 卡到
+   systemd `TimeoutStopSec`。
+5. 显式 `--hand brainco|inspire` 为锁定值，不探测不等待（自动识别异常时保底）。
+
+代价：开机后等待窗口内控制端口尚未监听，此时网页点"连接"会被拒；前端会提示"桥接可能仍在启动"。
+正常 `restart`（驱动已在）约 2s 命中，无感。`robot-editor.service` 增加
+`After/Wants=humanoid-launch.service`，只减少等待、不替代探测窗口。
 
 ### 4.3 阶段 2 — 接 TienKung Pro 验证
 
@@ -360,10 +407,15 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 **待真机阶段执行的验证**：
 
 - [ ] 桥接在缺少 profile.json 时仍能启动（回退生效）
-- [ ] 末端错配测试：预览选 inspire / 真机报 `brainco-6-raw` 时手部 UI 被禁用，上肢仍可下发
+- [x] 末端错配自动对齐：预览选 inspire / 真机报 `brainco-6-raw` 时自动切到 brainco 变体并恢复手部控制（`pickEndEffectorEntry` 单测）
+- [x] 强脑手反馈解析（2026-11-25 真机只读）：`/right_hand/motor_status` 30Hz、`positions=[400,400,50,49,50,50]` → 归一化 `[0.399,0.399,0.049,...]`、`ageMs` 正常；离线单测覆盖 0 / 65535 / numpy ndarray
+- [x] `--hand auto` 图探测：真机同时装两套消息包时命中 `brainco-6-raw`
+- [x] auto 启动窗口：驱动已在时约 2s 命中（真机实测 `订阅者 [1, 1] → BrainCo`）；超时返回 `NoHands`；SIGTERM 可立即打断等待（单测覆盖）
+- [ ] 整机重启实测：确认 45s 窗口覆盖手部驱动真实就绪时间（当前实测差值约 21s）
+- [ ] 换手后历史 clip 播放：应出现“手部轨道与当前手型不匹配，手部将被跳过”的确认告警
 - [ ] 类型区分测试：同为 6 通道的 `pro-6-norm` 与 `walker-6-mcp` 走不同 jointMap，不串用
 - [ ] 夹爪实测：S2 `--hand gripper` → welcome `pgc-gripper` → `GripCmd` 话题与开合行程正确
-- [ ] 通道顺序测试：逐通道微动，确认 `jointMap` 顺序与真机手指一一对应
+- [ ] 通道顺序测试：逐通道微动，确认 `jointMap` 顺序与真机手指一一对应（强脑手建议先小步 0.05 归一化逐指验证）
 - [ ] 真机联调（阶段 2 起）：微动核对关节映射 → 使能 → joint_targets → play_trajectory → estop → 相机 → 手（含夹爪）
 
 真机微动不可跳过：现有 `models/tienkung_dex/joint_map.py:11-12` 的 `elbow_yaw_l_joint` ↔ SDK id 15 映射至今标注"属推断，需真机微动核对"；各新机型骨架的 topic/消息字段/限位均标注了待核对项，上机时按标注逐项确认即可。

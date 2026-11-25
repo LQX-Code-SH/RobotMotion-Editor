@@ -48,6 +48,10 @@ sudo systemctl disable robot-editor nginx   # 取消开机自启
 - `ROS_SETUP`：三个 `setup.bash` 绝对路径，冒号分隔
 - `WS_PORT` / `STATUS_PORT` / `CAMERA_PORT` / `BEACON_PORT`（相机 0 = 禁用）
 - `BRIDGE_HAND`：`auto|brainco|inspire|none`
+  - `auto`（默认）：启动时按 ROS 图里“指令话题有驱动订阅者”判断手型，换手后无需改配置；
+  - `brainco` / `inspire`：锁定手型，不探测、不等待（自动识别异常时保底）。
+- `BRIDGE_HAND_PROBE_TIMEOUT`：auto 探测的启动等待上限秒（默认 45；真机手部驱动约晚 21s 起来）。
+  等待期间控制端口尚未监听，属正常现象。
 - `BRIDGE_SPD` / `BRIDGE_CUR` / `BRIDGE_MAX_SPEED`：驱动速度、电流限幅、桥接斜坡
 - `BRIDGE_EXTRA`：附加开关，如 `--trace`
 

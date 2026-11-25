@@ -161,9 +161,14 @@ def parse_args(argv=None):
                         choices=sorted(MODEL_DIRS),
                         help='机型 ID（可选：%(choices)s）')
     parser.add_argument('--name', default=None)
-    # gripper 仅 Walker S2 使用（PGC 1DOF 夹爪），其余机型忽略该值
+    # gripper 仅 Walker S2 使用（PGC 1DOF 夹爪），其余机型忽略该值。
+    # auto：启动阶段按 ROS 图里"指令话题有驱动订阅者"判断手型（真机同时装了
+    #       因时/强脑两套消息包，只看 import 会选错）；brainco/inspire 为锁定值。
     parser.add_argument('--hand', default='auto',
                         choices=['auto', 'brainco', 'inspire', 'none', 'gripper'])
+    parser.add_argument('--hand-probe-timeout', type=float, default=45.0,
+                        help='auto 探测手部驱动的启动等待上限秒（真机驱动约晚 21s 起来；'
+                             '0 = 只探一次；显式 --hand 时忽略）')
     parser.add_argument('--rate', type=float, default=50.0, help='关节命令下发频率 Hz')
     parser.add_argument('--telemetry-hz', type=float, default=20.0)
     parser.add_argument('--max-speed', type=float, default=1.2, help='关节目标斜坡最大角速度 rad/s')
@@ -428,6 +433,8 @@ class FakeHands:
         return {
             'vendor': self.vendor,
             'type': self.hand_type,
+            'unit': 'norm-0to1',
+            'hasFeedback': False,
             'sides': {
                 side: {
                     'count': 6,
@@ -438,7 +445,8 @@ class FakeHands:
         }
 
     def get_state(self):
-        return {side: {'vendor': self.vendor, 'values': list(vals), 'names': []}
+        return {side: {'vendor': self.vendor, 'values': list(vals), 'names': [],
+                       'ageMs': None}
                 for side, vals in self._state.items()}
 
     def set_normalized(self, side, values):
@@ -1158,12 +1166,16 @@ class DexBridge:
 
 def main():
     args = parse_args()
-    bridge = DexBridge(args)
+    # auto 手型探测会在启动时等待手部驱动（最长 --hand-probe-timeout），
+    # 这个事件让 SIGTERM 能立即打断等待，避免 stop/restart 卡到 TimeoutStopSec。
+    stop_event = threading.Event()
+    args.stop_event = stop_event
 
-    # rclpy.init() 会注册自己的 SIGTERM 处理器，但主线程此时阻塞在 asyncio
-    # Future 上，收到信号也不会退出，进程会忽略 kill。这里在桥接初始化之后
-    # 覆盖为抛出 KeyboardInterrupt，确保部署器的 stop/restart 能正常生效。
+    # rclpy.init() 会注册自己的 SIGINT 处理器，但主线程此时阻塞在 asyncio
+    # Future 上，收到信号也不会退出，进程会忽略 kill。这里提前覆盖 SIGTERM，
+    # 确保部署器的 stop/restart 在"启动探测阶段"也能立即生效。
     def _on_terminate(signum, frame):
+        stop_event.set()
         # rclpy.shutdown() 偶发卡住会让进程变成"僵尸发布者"（端口已释放、
         # 定时器仍在以旧参数发 /arm/cmd），3s 后强制退出兜底。
         threading.Timer(3.0, lambda: os._exit(0)).start()
@@ -1174,34 +1186,38 @@ def main():
     except Exception:
         pass
 
+    bridge = None
     try:
+        bridge = DexBridge(args)
         asyncio.run(bridge.run())
     except KeyboardInterrupt:
         print('\n[bridge] 退出')
     finally:
-        if bridge.cameras:
-            bridge.cameras.shutdown()
-        if bridge.hands:
-            bridge.hands.shutdown()
-        if bridge.robot:
-            shutdown_robot = getattr(bridge.robot, 'shutdown', None)
-            if callable(shutdown_robot):
+        # 启动探测阶段被 SIGTERM 打断时 bridge 可能还没构造出来
+        if bridge is not None:
+            if bridge.cameras:
+                bridge.cameras.shutdown()
+            if bridge.hands:
+                bridge.hands.shutdown()
+            if bridge.robot:
+                shutdown_robot = getattr(bridge.robot, 'shutdown', None)
+                if callable(shutdown_robot):
+                    try:
+                        shutdown_robot()
+                    except Exception:
+                        pass
+            if bridge.executor is not None:
                 try:
-                    shutdown_robot()
+                    bridge.executor.shutdown()
                 except Exception:
                     pass
-        if bridge.executor is not None:
-            try:
-                bridge.executor.shutdown()
-            except Exception:
-                pass
-        if bridge.ros_node is not None:
-            try:
-                bridge.ros_node.destroy_node()
-                import rclpy
-                rclpy.shutdown()
-            except Exception:
-                pass
+            if bridge.ros_node is not None:
+                try:
+                    bridge.ros_node.destroy_node()
+                    import rclpy
+                    rclpy.shutdown()
+                except Exception:
+                    pass
 
 
 if __name__ == '__main__':

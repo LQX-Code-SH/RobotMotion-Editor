@@ -222,256 +222,158 @@
       "velocity": 18.325957145940457
     },
     {
-      "name": "left_thumb_yaw_joint",
+      "name": "left_thumb_metacarpal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.9198622,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.55334,
+      "velocity": 2.6175
     },
     {
-      "name": "left_thumb_mcp_joint",
+      "name": "left_thumb_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 0.6108652,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.0472,
+      "velocity": 2.5303
     },
     {
-      "name": "left_thumb_pip_joint",
+      "name": "left_thumb_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.041888,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.15192,
+      "velocity": 2.5303
     },
     {
-      "name": "left_thumb_dip_joint",
+      "name": "left_index_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 0.9424778,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_index_yaw_joint",
+      "name": "left_index_distal_joint",
       "type": "revolute",
-      "lower": -0.26118,
-      "upper": 0.26118,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "left_index_mcp_joint",
+      "name": "left_middle_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_index_pip_joint",
+      "name": "left_middle_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "left_index_dip_joint",
+      "name": "left_ring_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_middle_yaw_joint",
+      "name": "left_ring_distal_joint",
       "type": "revolute",
-      "lower": -0.26118,
-      "upper": 0.26118,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "left_middle_mcp_joint",
+      "name": "left_pinky_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_middle_pip_joint",
+      "name": "left_pinky_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "left_middle_dip_joint",
+      "name": "right_thumb_metacarpal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.55334,
+      "velocity": 2.6175
     },
     {
-      "name": "left_ring_mcp_joint",
+      "name": "right_thumb_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.0472,
+      "velocity": 2.5303
     },
     {
-      "name": "left_ring_pip_joint",
+      "name": "right_thumb_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.15192,
+      "velocity": 2.5303
     },
     {
-      "name": "left_ring_dip_joint",
+      "name": "right_index_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_pinky_mcp_joint",
+      "name": "right_index_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "left_pinky_pip_joint",
+      "name": "right_middle_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "left_pinky_dip_joint",
+      "name": "right_middle_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "right_thumb_yaw_joint",
+      "name": "right_ring_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.9198622,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "right_thumb_mcp_joint",
+      "name": "right_ring_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 0.6108652,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     },
     {
-      "name": "right_thumb_pip_joint",
+      "name": "right_pinky_proximal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 1.041888,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.41,
+      "velocity": 2.2685
     },
     {
-      "name": "right_thumb_dip_joint",
+      "name": "right_pinky_distal_joint",
       "type": "revolute",
-      "lower": 0,
-      "upper": 0.9424778,
-      "velocity": 2
-    },
-    {
-      "name": "right_index_yaw_joint",
-      "type": "revolute",
-      "lower": -0.26118,
-      "upper": 0.26118,
-      "velocity": 2
-    },
-    {
-      "name": "right_index_mcp_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
-    },
-    {
-      "name": "right_index_pip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
-    },
-    {
-      "name": "right_index_dip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
-    },
-    {
-      "name": "right_middle_yaw_joint",
-      "type": "revolute",
-      "lower": -0.26118,
-      "upper": 0.26118,
-      "velocity": 2
-    },
-    {
-      "name": "right_middle_mcp_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
-    },
-    {
-      "name": "right_middle_pip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
-    },
-    {
-      "name": "right_middle_dip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
-    },
-    {
-      "name": "right_ring_mcp_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
-    },
-    {
-      "name": "right_ring_pip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
-    },
-    {
-      "name": "right_ring_dip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
-    },
-    {
-      "name": "right_pinky_mcp_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.3089969,
-      "velocity": 2
-    },
-    {
-      "name": "right_pinky_pip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.4835299,
-      "velocity": 2
-    },
-    {
-      "name": "right_pinky_dip_joint",
-      "type": "revolute",
-      "lower": 0,
-      "upper": 1.568,
-      "velocity": 2
+      "lower": 0.0,
+      "upper": 1.69297,
+      "velocity": 2.2685
     }
   ],
   "bridge": {
@@ -487,10 +389,14 @@
       "id": "tienkung_dex",
       "label": "天工 DEX",
       "supported": true,
-      "hand": "inspire"
+      "hand": "auto"
     },
     "capabilities": {
-      "jointGroups": ["arm", "head", "waist"],
+      "jointGroups": [
+        "arm",
+        "head",
+        "waist"
+      ],
       "trajectory": true,
       "hands": true,
       "cameras": 4,
@@ -500,7 +406,7 @@
     }
   },
   "assets": {
-    "urdf": "model/urdf/tienkung_dex_inspire.urdf",
+    "urdf": "model/urdf/tienkung_dex_brainco.urdf",
     "meshes": "model/meshes/",
     "variants": [
       {
@@ -511,13 +417,18 @@
       {
         "path": "model/urdf/tienkung_dex_brainco.urdf",
         "endEffector": "brainco",
-        "endEffectorTypes": ["brainco-6-raw"]
+        "endEffectorTypes": [
+          "brainco-6-raw"
+        ],
+        "default": true
       },
       {
         "path": "model/urdf/tienkung_dex_inspire.urdf",
         "endEffector": "inspire",
-        "endEffectorTypes": ["inspire-13-code"],
-        "default": true
+        "endEffectorTypes": [
+          "inspire-13-code"
+        ],
+        "default": false
       }
     ],
     "endEffectors": {
@@ -530,10 +441,10 @@
       "brainco-6-raw": {
         "label": "BrainCo（6 电机）",
         "channels": 6,
-        "unit": "norm-1to1000",
+        "unit": "code-1to1000",
         "urdf": "model/urdf/tienkung_dex_brainco.urdf"
       }
     }
   },
-  "_note": "灵巧手机型：请在 joints 中追加各灵巧手指关节定义后启用"
+  "_note": "当前真机实装强脑 Revo2（brainco-6-raw，6 电机），默认 variant/assets.urdf 指向 tienkung_dex_brainco.urdf；改装因时 RH56 时改 assets.urdf 与 bridge.deploy.hand。joints 由默认 URDF 非 fixed 关节自动提取。"
 }

@@ -7,6 +7,28 @@
  */
 const CUSTOM_VALUE = '__custom_model__';
 
+/**
+ * 按真机末端协议类型挑选预览变体。
+ *
+ * 用于"真机换了末端（如因时 → 强脑）但页面仍加载旧变体"的自动对齐：
+ * 先在同机型里找，避免把 walker-tienkung-dex 的真机切到别的机型模型。
+ *
+ * @param {Array<{id: string, model: string, endEffectorTypes?: string[]}>} entries
+ * @param {string} type 真机 hands.type（如 brainco-6-raw）
+ * @param {string|null} [preferredModel] 优先匹配的机型 id
+ * @returns {object|null}
+ */
+export function pickEndEffectorEntry(entries, type, preferredModel = null) {
+    if (!Array.isArray(entries) || !type) return null;
+    const supported = entries.filter(entry =>
+        Array.isArray(entry?.endEffectorTypes) && entry.endEffectorTypes.includes(type));
+    if (!supported.length) return null;
+    const sameModel = preferredModel
+        ? supported.filter(entry => entry.model === preferredModel)
+        : [];
+    return (sameModel.length ? sameModel : supported)[0];
+}
+
 export class RobotCatalogUI {
     constructor({ fileHandler, onSelect = null }) {
         this.fileHandler = fileHandler;
@@ -140,6 +162,27 @@ export class RobotCatalogUI {
             this.folderInput = input;
         }
         this.folderInput.click();
+    }
+
+    /** 当前预览变体所属机型（未选择时 null）。 */
+    currentModel() {
+        return this.entries.find(entry => entry.id === this.currentId)?.model || null;
+    }
+
+    /**
+     * 按真机末端协议类型切换预览变体。
+     *
+     * @returns {Promise<boolean>} 是否完成切换（已是目标变体也返回 true）
+     */
+    async selectByEndEffectorType(type, { model = null } = {}) {
+        const preferred = model || this.currentModel();
+        const entry = pickEndEffectorEntry(this.entries, type, preferred);
+        if (!entry) return false;
+        if (entry.id === this.currentId) return true;
+        const select = document.getElementById('robot-catalog-select');
+        if (select) select.value = entry.id;
+        await this.select(entry.id);
+        return this.currentId === entry.id;
     }
 
     setStatus(text, loading = false, isError = false) {

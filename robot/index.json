@@ -87,7 +87,7 @@
       "displayName": "Walker TienKung Dex",
       "endEffector": "brainco",
       "urdf": "robot/walker-tienkung-dex/model/urdf/tienkung_dex_brainco.urdf",
-      "default": false,
+      "default": true,
       "endEffectorTypes": [
         "brainco-6-raw"
       ]
@@ -99,7 +99,7 @@
       "displayName": "Walker TienKung Dex",
       "endEffector": "inspire",
       "urdf": "robot/walker-tienkung-dex/model/urdf/tienkung_dex_inspire.urdf",
-      "default": true,
+      "default": false,
       "endEffectorTypes": [
         "inspire-13-code"
       ]

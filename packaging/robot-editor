@@ -66,6 +66,7 @@ cmd_exec() {
         --camera-port "${CAMERA_PORT:-8083}"
         --beacon-port "${BEACON_PORT:-45678}"
         --hand "${BRIDGE_HAND:-auto}"
+        --hand-probe-timeout "${BRIDGE_HAND_PROBE_TIMEOUT:-45}"
         --spd "${BRIDGE_SPD:-0.3}"
         --cur "${BRIDGE_CUR:-10}"
         --max-speed "${BRIDGE_MAX_SPEED:-1.2}"

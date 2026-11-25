@@ -226,6 +226,24 @@ test('planHandMove home falls back to built-in inspire zero values', () => {
     assert.deepEqual(plan.sides.left.to, HOME_HAND_VALUES.sides.left.slice(0, 2));
 });
 
+test('planHandMove home uses brainco open-hand zero values for a 6-motor hand', () => {
+    const hands = {
+        vendor: 'brainco',
+        sides: {
+            left: { jointMap: ['a', 'b', 'c', 'd', 'e', 'f'] },
+            right: { jointMap: ['a', 'b', 'c', 'd', 'e', 'f'] }
+        }
+    };
+    const plan = planHandMove({
+        hands,
+        ranges: {},
+        startBySide: { left: [0.9, 0.8, 0.7, 0.6, 0.5, 0.4], right: [1, 1, 1, 1, 1, 1] },
+        home: true
+    });
+    assert.deepEqual(plan.sides.left.to, [0, 0, 0, 0, 0, 0], '强脑归一化 0 = 码 1 = 完全伸直');
+    assert.deepEqual(plan.sides.right.to, [0, 0, 0, 0, 0, 0]);
+});
+
 test('handPoseFromState maps normalized hand values back to joint angles', () => {
     const hands = {
         sides: {

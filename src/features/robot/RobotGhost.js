@@ -61,7 +61,8 @@ export class RobotGhost {
         this.model = null;
         this.root = null;
         this.material = null;
-        this.joints = new Map();     // jointName -> 镜像信息
+        this.joints = new Map();     // jointName -> 镜像信息（主动关节）
+        this.mimics = [];            // 随动（mimic）关节：由主动关节按 URDF 系数带动
         this.nodeByName = new Map();
         this.visible = true;
         this.hasPose = false;
@@ -103,6 +104,26 @@ export class RobotGhost {
                 basePosition: mirror.basePosition,
                 axis: mirror.axis,
                 displacement: value - mirror.ref,
+                outQuaternion: mirror.node.quaternion,
+                outPosition: mirror.node.position
+            });
+            applied += 1;
+        });
+
+        // 随动（mimic）关节：真机没有独立通道，必须由主动关节按 URDF 系数带动。
+        // 幽灵层是手动镜像节点，不经过 urdf-loader 的 mimicJoints 联动；
+        // 缺这一步时远端指节会一直停在模型初始角（表现为"手指末端不弯"）。
+        this.mimics.forEach((mirror) => {
+            const source = jointStates[mirror.sourceName]?.position;
+            if (typeof source !== 'number' || !Number.isFinite(source)) return;
+            const displacement = (source - mirror.sourceRef) * mirror.multiplier
+                + mirror.offset - mirror.ref;
+            applyJointGhost({
+                type: mirror.type,
+                baseQuaternion: mirror.baseQuaternion,
+                basePosition: mirror.basePosition,
+                axis: mirror.axis,
+                displacement,
                 outQuaternion: mirror.node.quaternion,
                 outPosition: mirror.node.position
             });
@@ -156,6 +177,7 @@ export class RobotGhost {
 
         this.nodeByName.clear();
         this.joints.clear();
+        this.mimics = [];
 
         const sourceRoot = model.threeObject;
         this._mirrorNode(sourceRoot, root, material);
@@ -182,14 +204,28 @@ export class RobotGhost {
                 axis,
                 displacement
             });
-            this.joints.set(joint.name, {
+            const mirror = {
                 node,
                 type: joint.type,
                 axis,
                 ref,
                 baseQuaternion: base.baseQuaternion,
                 basePosition: base.basePosition
-            });
+            };
+            // urdf-loader 的 URDFMimicJoint：mimicJoint 为源关节名，
+            // multiplier/offset 来自 <mimic> 标签（见 URDFLoader.js:316-326）。
+            if (joint.mimicJoint) {
+                const source = model.joints.get(joint.mimicJoint);
+                this.mimics.push({
+                    ...mirror,
+                    sourceName: joint.mimicJoint,
+                    sourceRef: Number(source?.ref) || 0,
+                    multiplier: Number(joint.multiplier) || 1,
+                    offset: Number(joint.offset) || 0
+                });
+            } else {
+                this.joints.set(joint.name, mirror);
+            }
         });
     }
 
@@ -248,6 +284,7 @@ export class RobotGhost {
         this.root = null;
         this.nodeByName.clear();
         this.joints.clear();
+        this.mimics = [];
         this.hasPose = false;
         this.pose = null;
         if (this.material) {

@@ -41,6 +41,10 @@ export const HOME_HAND_VALUE = 0;
 /**
  * 手部零点的内置默认值（inspire 13 通道，2026-11-16 重置零点后实采；≈ 张开）。
  * 通道顺序与 hands_joint_map('inspire', side) 一致；手型不匹配时回落 HOME_HAND_VALUE。
+ *
+ * byVendor 让多手型共用同一套"回零"语义：未记录零点时按真机手型取对应默认值。
+ * - inspire：13 通道实采（≈ 张开，含拇指侧摆内收）；
+ * - brainco：6 电机归一化 0 = 码 1 = 完全伸直（强脑 Revo2 真机口径）。
  */
 export const HOME_HAND_VALUES = Object.freeze({
     vendor: 'inspire',
@@ -53,6 +57,22 @@ export const HOME_HAND_VALUES = Object.freeze({
             0.001333, 0.002667, 0, 0.5, 0, 0.5,
             0.002667, 0.001333, 0.002667, 0.001333, 0, 0.088571, 0
         ])
+    }),
+    byVendor: Object.freeze({
+        inspire: Object.freeze({
+            left: Object.freeze([
+                0.002667, 0.002667, 0, 0.5, 0, 0.5,
+                0.002667, 0.001333, 0.002667, 0.002667, 0, 0.057143, 0
+            ]),
+            right: Object.freeze([
+                0.001333, 0.002667, 0, 0.5, 0, 0.5,
+                0.002667, 0.001333, 0.002667, 0.001333, 0, 0.088571, 0
+            ])
+        }),
+        brainco: Object.freeze({
+            left: Object.freeze([0, 0, 0, 0, 0, 0]),
+            right: Object.freeze([0, 0, 0, 0, 0, 0])
+        })
     })
 });
 
@@ -360,9 +380,10 @@ export function planHandMove({ hands, ranges, startBySide, home = false, homeVal
     const sides = {};
     let matched = 0;
     let total = 0;
-    // 未提供记录值时，手型匹配则用内置的实采零点
-    const defaultHome = (!homeValues && hands?.vendor === HOME_HAND_VALUES.vendor)
-        ? HOME_HAND_VALUES.sides
+    // 未提供记录值时，按真机手型取内置零点（inspire 实采 / brainco 全张开）
+    const defaultHome = !homeValues
+        ? (HOME_HAND_VALUES.byVendor?.[hands?.vendor]
+            || (hands?.vendor === HOME_HAND_VALUES.vendor ? HOME_HAND_VALUES.sides : null))
         : null;
 
     for (const side of ['left', 'right']) {
