@@ -3,6 +3,8 @@ import { RobotCameraUI } from './RobotCameraUI.js';
 import {
     filterSyncPose,
     hasPoseChanged,
+    missingSyncJointStates,
+    syncJointNames,
     HAND_STREAM_INTERVAL_MS,
     HAND_SYNC_EPSILON,
     SYNC_SEND_INTERVAL_MS
@@ -21,6 +23,7 @@ import {
     handPoseFromState,
     homeTargetsFor,
     inferJointGroup,
+    isUpperBodyGroup,
     planClipHands,
     planHandMove,
     planHandRamp,
@@ -84,6 +87,7 @@ export class RobotConnectionUI {
         this.syncControlEnabled = false; // 视口操作 -> 真机同步控制
         this._syncTimer = null;
         this._lastSentPose = null;
+        this._syncEnableToken = 0;       // 等待遥测期间取消开启同步的令牌
         this._syncSuspended = false;     // 轨迹执行期间暂停下发
         this._syncRejectedAt = 0;
         this._retryAt = 0;               // 使能/模式自动重试的限频时间戳
@@ -275,8 +279,11 @@ export class RobotConnectionUI {
     /**
      * 视口操作 -> 真机同步控制。
      * 开启后视口里拖动关节 / 末端 IK 会按 50Hz 节流下发 follow 目标（手指 20Hz）。
+     *
+     * 开启前必须等真机遥测覆盖全部上肢关节，并先把真机姿态读进模型；
+     * 否则 getPose() 的 0 兜底会在首帧全量下发时把未同步关节当成 0 目标。
      */
-    setSyncControl(enabled, { silent = false, release = true } = {}) {
+    async setSyncControl(enabled, { silent = false, release = true } = {}) {
         const next = Boolean(enabled);
         const toggle = document.getElementById('robot-sync-control-toggle');
 
@@ -294,6 +301,28 @@ export class RobotConnectionUI {
         if (next === this.syncControlEnabled) {
             if (toggle) toggle.checked = next;
             return;
+        }
+
+        if (next) {
+            const token = ++this._syncEnableToken;
+            const result = await this._waitForSyncTelemetry();
+            if (token !== this._syncEnableToken || !this.client.connected || !this.device) {
+                if (toggle) toggle.checked = this.syncControlEnabled;
+                return;
+            }
+            if (!result.ready) {
+                if (toggle) toggle.checked = false;
+                const detail = result.missing?.length
+                    ? `（缺 ${result.missing.length} 个关节：${result.missing.slice(0, 4).join(', ')}${result.missing.length > 4 ? ' …' : ''}）`
+                    : '';
+                this.appendLog('error', `真机遥测尚未就绪${detail}，已拒绝开启同步控制；请等「已读取真机姿态」后再试。`);
+                this._updateReadPoseButton();
+                return;
+            }
+            // 全量下发仍保留用于 50Hz 保持，但值必须来自刚读到的真机姿态
+            this.syncPoseFromRobot({ auto: true });
+        } else {
+            this._syncEnableToken += 1;
         }
 
         this.syncControlEnabled = next;
@@ -768,30 +797,25 @@ export class RobotConnectionUI {
      */
     async _autoSyncPoseOnce() {
         const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
-        const deadline = Date.now() + 3000;
-        while (Date.now() < deadline) {
-            if (!this.client.connected || !this.device) return;
-            if (this.syncControlEnabled) return;
-            if (this.lastJointStates && Object.keys(this.lastJointStates).length) {
-                const hands = this.client.status?.hands;
-                const handsReady = !expectHands
-                    || ((hands?.left?.values?.length || 0) > 0
-                        && (hands?.right?.values?.length || 0) > 0);
-                if (handsReady) {
-                    this.syncPoseFromRobot();
-                    return;
-                }
-            }
-            await new Promise(resolve => setTimeout(resolve, 100));
+        const result = await this._waitForSyncTelemetry();
+        if (!this.client.connected || !this.device || this.syncControlEnabled) return;
+
+        if (result.ready) {
+            this.syncPoseFromRobot();
+            return;
         }
-        if (this.lastJointStates && Object.keys(this.lastJointStates).length) {
+        // 身体关节齐全但手状态迟到：仍同步身体，手部保持内置默认并给出告警。
+        if (!result.missing?.length && this.lastJointStates && Object.keys(this.lastJointStates).length) {
             this.syncPoseFromRobot();
             if (expectHands) {
                 this.appendLog('warning', '3s 内未收到手部状态，本次读取只同步了身体关节。');
             }
             return;
         }
-        this.appendLog('warning', '连接成功但 3s 内未收到真机遥测，已跳过自动读取姿态。');
+        const detail = result.missing?.length
+            ? `（缺 ${result.missing.length} 个关节：${result.missing.slice(0, 4).join(', ')}${result.missing.length > 4 ? ' …' : ''}）`
+            : '';
+        this.appendLog('warning', `连接成功但 3s 内真机遥测不完整${detail}，已跳过自动读取姿态。`);
     }
 
     async _autoEnable() {
@@ -936,6 +960,44 @@ export class RobotConnectionUI {
     _telemetryAgeMs() {
         if (!this._lastStatusAt) return null;
         return Math.max(0, Date.now() - this._lastStatusAt);
+    }
+
+    /** 同步下发覆盖的上肢关节名；设备档案缺失时按模型推导。 */
+    _syncJointNames() {
+        const fromDevice = syncJointNames(this.device);
+        if (fromDevice !== null) return fromDevice;
+        const names = [];
+        this.poseController?.model?.joints?.forEach((joint, name) => {
+            if (isUpperBodyGroup(inferJointGroup(name, joint))) names.push(name);
+        });
+        return names;
+    }
+
+    /** 缺少有效真机读数的同步关节；非空时不能开启流式同步。 */
+    _missingSyncJointStates() {
+        return missingSyncJointStates(this.lastJointStates, this._syncJointNames());
+    }
+
+    /** 等待真机遥测覆盖全部上肢关节（含手状态），供开启同步前把关。 */
+    async _waitForSyncTelemetry({ timeoutMs = 3000 } = {}) {
+        const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (!this.client.connected || !this.device) {
+                return { ready: false, reason: 'disconnected', missing: [] };
+            }
+            const age = this._telemetryAgeMs();
+            const missing = this._missingSyncJointStates();
+            const hands = this.client.status?.hands;
+            const handsReady = !expectHands
+                || ((hands?.left?.values?.length || 0) > 0
+                    && (hands?.right?.values?.length || 0) > 0);
+            if (age !== null && age <= TELEMETRY_MAX_AGE_MS && !missing.length && handsReady) {
+                return { ready: true, missing: [] };
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return { ready: false, reason: 'timeout', missing: this._missingSyncJointStates() };
     }
 
     /** 真机当前上肢角位置（rad）；缺失读数的关节记入 missing。 */
@@ -1429,7 +1491,8 @@ export class RobotConnectionUI {
 
         const age = this._telemetryAgeMs();
         if (age === null || age > TELEMETRY_MAX_AGE_MS) {
-            this.appendLog('warning', '真机遥测不可用/已过期：首帧不做过渡，直接按动画轨迹播放（由桥接斜坡限速）。');
+            this.appendLog('error', '真机遥测不可用/已过期：无法从当前位置规划首帧过渡，已取消真机播放。');
+            return false;
         }
         const { from, missing } = this._currentJointPositions(sample.jointNames);
         const lead = prependLeadIn({

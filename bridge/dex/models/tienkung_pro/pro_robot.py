@@ -35,8 +35,15 @@ from .joint_map import (
     clamp,
 )
 
+CONTROLLABLE_ID_TO_URDF = {
+    entry['sdk_id']: entry['urdf']
+    for entry in BY_GROUP_ID.values()
+    if entry['group'] in CONTROLLABLE_GROUPS
+}
+
 DEFAULT_SPD = 0.2   # rad/s（厂商文档 8.6.2），真机需标定
 DEFAULT_CUR = 5.0   # A
+STATE_FRESH_S = 0.5  # 状态缓存超过该时长视为未就绪，不用于初始化命令起点
 
 
 class ProRobot:
@@ -66,6 +73,8 @@ class ProRobot:
         self._traj_done = None
         self._events = []
         self._release_at = None
+        self._warmup_done = False
+        self._warmup_pending = False
 
         self._pubs = {}
         self._state_subs = []
@@ -140,18 +149,31 @@ class ProRobot:
             if not entry:
                 continue
             # 真机 MotorStatusMsg 字段为 speed/current；保留旧字段名兼容仿真包。
+            try:
+                position = float(getattr(item, 'pos', None))
+                velocity = float(getattr(item, 'speed',
+                                         getattr(item, 'spd', 0.0)) or 0.0)
+                effort = float(getattr(item, 'current',
+                                       getattr(item, 'cur', 0.0)) or 0.0)
+                temperature = float(getattr(item, 'temperature', 0.0) or 0.0)
+                error = int(getattr(item, 'error', 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(position) and math.isfinite(velocity)
+                    and math.isfinite(effort) and math.isfinite(temperature)):
+                continue
             readings[entry['urdf']] = {
-                'position': float(getattr(item, 'pos', 0.0)),
-                'velocity': float(getattr(item, 'speed',
-                                          getattr(item, 'spd', 0.0))),
-                'effort': float(getattr(item, 'current',
-                                        getattr(item, 'cur', 0.0))),
-                'temperature': float(getattr(item, 'temperature', 0.0)),
-                'error': int(getattr(item, 'error', 0)),
+                'position': position,
+                'velocity': velocity,
+                'effort': effort,
+                'temperature': temperature,
+                'error': error,
             }
         with self._lock:
             self._state.update(readings)
             self._last_state_at = time.monotonic()
+            if self._warmup_pending and self.mode == 'follow':
+                self._warmup_pending = not self._start_follow_warmup_locked()
 
     # ---------- 自动失能与轨迹 ----------
     def _schedule_release(self):
@@ -167,6 +189,8 @@ class ProRobot:
         self._targets = {}
         self._command = {}
         self.mode = 'idle'
+        self._warmup_done = False
+        self._warmup_pending = False
         return True
 
     def _advance_trajectory(self):
@@ -285,10 +309,11 @@ class ProRobot:
                 return False, '急停激活中'
             if not self.enabled:
                 # 从当前实测位置起步，避免使能瞬间朝上次目标/零位跳变。
-                self._targets = {
-                    name: state['position'] for name, state in self._state.items()
-                }
-                self._command = dict(self._targets)
+                self._targets = {}
+                snapshot = self._fresh_state_snapshot()
+                if snapshot is None:
+                    self.log('[pro] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
+                self._command = dict(snapshot) if snapshot is not None else {}
             self.enabled = True
             self._release_at = None
         return True, None
@@ -301,16 +326,22 @@ class ProRobot:
             self._trajectory = None
             self.mode = 'idle'
             self._release_at = None
+            self._warmup_done = False
+            self._warmup_pending = False
         return True
 
     def set_mode(self, mode):
         if mode not in ('idle', 'follow', 'execute'):
             return False, f'不支持的模式 {mode}'
         with self._lock:
+            was_follow = self.mode == 'follow'
             if mode != 'execute':
                 self._trajectory = None
             self.mode = mode
             self._release_at = None
+            if (mode == 'follow' and not was_follow and not self._warmup_done
+                    and not self._targets and self.enabled and not self.estop):
+                self._warmup_pending = not self._start_follow_warmup_locked()
         return True, None
 
     def set_joint_targets(self, targets):
@@ -328,6 +359,9 @@ class ProRobot:
                     continue
                 self._targets[name] = clamp(name, float(value))
                 accepted += 1
+            if accepted:
+                self._warmup_done = True
+                self._warmup_pending = False
             self._release_at = None
         self._tick()
         return {'accepted': accepted}
@@ -378,7 +412,37 @@ class ProRobot:
             self.enabled = False
             self._trajectory = None
             self._release_at = None
+            self._warmup_done = False
+            self._warmup_pending = False
         self.log('[pro] 急停已触发')
+
+    def _fresh_state_snapshot(self):
+        """全部可控关节都有新鲜读数时返回 {urdf: rad}，否则返回 None。"""
+        age = self.state_age()
+        if age is None or not math.isfinite(age) or age > STATE_FRESH_S:
+            return None
+        snapshot = {}
+        for urdf in CONTROLLABLE_ID_TO_URDF.values():
+            state = self._state.get(urdf)
+            if not state or not math.isfinite(state.get('position', float('nan'))):
+                return None
+            snapshot[urdf] = state['position']
+        return snapshot
+
+    def _start_follow_warmup_locked(self):
+        """用当前实测位姿播种全量目标，在用户操作前消耗机器人冷启动缓存。"""
+        if (self._warmup_done or self._targets or self._trajectory
+                or not self.enabled or self.estop):
+            return False
+        snapshot = self._fresh_state_snapshot()
+        if snapshot is None:
+            return False
+        self._targets = dict(snapshot)
+        self._command = dict(snapshot)
+        self._warmup_done = True
+        self._warmup_pending = False
+        self.log(f'[pro] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
+        return True
 
     def get_joint_states(self):
         with self._lock:

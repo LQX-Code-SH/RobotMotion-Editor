@@ -23,6 +23,7 @@ class FakeMsg:
     def __init__(self):
         self.header = SimpleNamespace(stamp=None, frame_id=None)
         self.ctrl = []
+        self.cmds = []
         self.joint_cmd = []
 
 
@@ -123,6 +124,7 @@ def install_fake_modules():
     make_module(
         'bodyctrl_msgs.msg',
         CmdSetMotorPosition=FakeMsg,
+        SetMotorPosition=FakeMsg,
         MotorStatusMsg=FakeMsg,
         PowerBoardKeyStatus=FakeMsg,
     )
@@ -192,6 +194,37 @@ class BackendContractTest(unittest.TestCase):
             if entry.get('group') in jm.CONTROLLABLE_GROUPS:
                 return name
         raise AssertionError('joint_map 中没有可控关节')
+
+    @staticmethod
+    def seed_controllable_state(robot, jm, stale=False):
+        readings = {}
+        for index, (name, entry) in enumerate(jm.BY_URDF.items()):
+            if entry.get('group') not in jm.CONTROLLABLE_GROUPS:
+                continue
+            readings[name] = {
+                'position': 0.01 + index * 0.001,
+                'velocity': 0.0,
+                'effort': 0.0,
+                'temperature': 25.0,
+                'error': 0,
+            }
+        with robot._lock:
+            robot._state = readings
+            robot._last_state_at = time.monotonic() - (10.0 if stale else 0.0)
+        return readings
+
+    @staticmethod
+    def robot_state_msg(jm, readings):
+        msg = SimpleNamespace(
+            arm=SimpleNamespace(status=[]), head=SimpleNamespace(status=[]),
+            waist=SimpleNamespace(status=[]), leg=SimpleNamespace(status=[]))
+        for name, info in readings.items():
+            entry = jm.BY_URDF[name]
+            item = SimpleNamespace(
+                name=entry['sdk_id'], pos=info['position'],
+                vel=info.get('velocity', 0.0), tor=info.get('effort', 0.0))
+            getattr(msg, entry['group']).status.append(item)
+        return msg
 
     def test_all_backends_create_expected_triple(self):
         expected_robot_methods = (
@@ -273,6 +306,99 @@ class BackendContractTest(unittest.TestCase):
         self.fire_timers(node)
 
         self.assertTrue(any(pub.messages for pub in node.publishers), 'Dex 周期 tick 未发布关节命令')
+
+    def test_dex_enable_ignores_stale_zero_state(self):
+        node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        joint = self.controllable_joint(jm)
+        with robot._lock:
+            robot._state = {joint: {'position': 0.0, 'velocity': 0.0, 'effort': 0.0}}
+            robot._last_state_at = time.monotonic() - 10.0
+
+        robot.enable()
+        self.assertEqual(robot._command, {}, '陈旧状态不能播种命令起点')
+
+        robot.set_joint_targets({joint: 0.2})
+        self.fire_timers(node)
+        self.assertTrue(any(pub.messages for pub in node.publishers))
+
+    def test_dex_enable_uses_fresh_state(self):
+        _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        joint = self.controllable_joint(jm)
+        with robot._lock:
+            robot._state = {joint: {'position': -0.15, 'velocity': 0.0, 'effort': 0.0}}
+            robot._last_state_at = time.monotonic()
+
+        robot.enable()
+        self.assertIn(joint, robot._command)
+        self.assertAlmostEqual(robot._command[joint], -0.15)
+
+    def test_pro_enable_ignores_stale_zero_state(self):
+        _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-pro')
+        joint = self.controllable_joint(jm)
+        with robot._lock:
+            robot._state = {joint: {'position': 0.0, 'velocity': 0.0, 'effort': 0.0}}
+            robot._last_state_at = time.monotonic() - 10.0
+
+        robot.enable()
+        self.assertEqual(robot._command, {}, '陈旧状态不能播种命令起点')
+
+    def test_dex_follow_warmup_seeds_full_current_state(self):
+        node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        readings = self.seed_controllable_state(robot, jm)
+        expected = {name: info['position'] for name, info in readings.items()}
+
+        robot.enable()
+        robot.set_mode('follow')
+
+        with robot._lock:
+            self.assertTrue(robot._warmup_done)
+            self.assertFalse(robot._warmup_pending)
+            self.assertEqual(robot._targets, expected)
+        self.fire_timers(node)
+        self.assertTrue(any(pub.messages for pub in node.publishers))
+
+    def test_dex_follow_warmup_skips_existing_targets(self):
+        _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        self.seed_controllable_state(robot, jm)
+        joint = self.controllable_joint(jm)
+
+        robot.enable()
+        robot.set_joint_targets({joint: 0.2})
+        robot.set_mode('idle')
+        robot.set_mode('follow')
+
+        with robot._lock:
+            self.assertEqual(robot._targets[joint], 0.2)
+            self.assertTrue(robot._warmup_done)
+
+    def test_dex_follow_warmup_pending_until_state_arrives(self):
+        _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        readings = self.seed_controllable_state(robot, jm, stale=True)
+        joint = self.controllable_joint(jm)
+
+        robot.enable()
+        robot.set_mode('follow')
+        with robot._lock:
+            self.assertTrue(robot._warmup_pending)
+            self.assertEqual(robot._targets, {})
+
+        robot._on_robot_state(self.robot_state_msg(jm, readings))
+        with robot._lock:
+            self.assertFalse(robot._warmup_pending)
+            self.assertTrue(robot._warmup_done)
+            self.assertEqual(robot._targets[joint], readings[joint]['position'])
+
+    def test_pro_follow_warmup_seeds_full_current_state(self):
+        _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-pro')
+        readings = self.seed_controllable_state(robot, jm)
+        expected = {name: info['position'] for name, info in readings.items()}
+
+        robot.enable()
+        robot.set_mode('follow')
+
+        with robot._lock:
+            self.assertTrue(robot._warmup_done)
+            self.assertEqual(robot._targets, expected)
 
     def test_dex_trajectory_completes(self):
         node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')

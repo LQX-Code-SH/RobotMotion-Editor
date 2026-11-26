@@ -31,10 +31,17 @@ from .joint_map import (
     clamp,
 )
 
+CONTROLLABLE_ID_TO_URDF = {
+    entry['sdk_id']: entry['urdf']
+    for entry in BY_GROUP_ID.values()
+    if entry['group'] in CONTROLLABLE_GROUPS
+}
+
 # 位置控制默认参数（沿用 SDK single_joint_control 示例）
 DEFAULT_SPD = 0.3      # rad/s（驱动侧速度参数）
 DEFAULT_CUR = 10.0     # A
 WAIST_YAW_MIN_CUR = 40.0  # 腰部 yaw 负载大，SDK 实测 cur<40 到不了位
+STATE_FRESH_S = 0.5    # 状态缓存超过该时长视为未就绪，不用于初始化命令起点
 
 MODE_POSITION = 0
 MODE_IMPEDANCE = 1
@@ -87,6 +94,8 @@ class DexRobot:
         self._traj_done = None
         self._events = []
         self._release_at = None     # 自动失能时刻（monotonic）；None = 不释放
+        self._warmup_done = False   # follow 预热是否已执行
+        self._warmup_pending = False  # follow 时状态未就绪，等状态到齐再补预热
 
         self._pubs = {}
         self._msg_cls = {}
@@ -185,14 +194,25 @@ class DexRobot:
                 entry = BY_GROUP_ID.get((group, sdk_id))
                 if entry is None:
                     continue
+                try:
+                    position = float(getattr(item, 'pos', None))
+                    velocity = float(getattr(item, 'vel', 0.0) or 0.0)
+                    effort = float(getattr(item, 'tor', 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(position) and math.isfinite(velocity)
+                        and math.isfinite(effort)):
+                    continue
                 readings[entry['urdf']] = {
-                    'position': float(getattr(item, 'pos', 0.0) or 0.0),
-                    'velocity': float(getattr(item, 'vel', 0.0) or 0.0),
-                    'effort': float(getattr(item, 'tor', 0.0) or 0.0),
+                    'position': position,
+                    'velocity': velocity,
+                    'effort': effort,
                 }
         with self._lock:
             self._state = readings
             self._last_state_at = time.monotonic()
+            if self._warmup_pending and self.mode == 'follow':
+                self._warmup_pending = not self._start_follow_warmup_locked()
 
     # ---------- 自动失能（释放双臂保持） ----------
 
@@ -215,6 +235,8 @@ class DexRobot:
         self._trajectory = None
         self._targets = {}
         self.mode = 'idle'
+        self._warmup_done = False
+        self._warmup_pending = False
         return True
 
     # ---------- 周期控制 ----------
@@ -332,7 +354,13 @@ class DexRobot:
             # 失能→使能时清掉旧目标，否则会朝上次的末帧目标再走一遍（臂自己动起来）。
             if not self.enabled:
                 self._targets = {}
-            self._command = {name: state['position'] for name, state in self._state.items()}
+            age = self.state_age()
+            fresh = age is not None and age <= STATE_FRESH_S
+            if not fresh and not self.enabled:
+                self.log('[dex] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
+            # 陈旧/缺失状态不能当起点：冷启动时它可能全是 0，会让首次下发抽一下。
+            self._command = ({name: state['position'] for name, state in self._state.items()}
+                             if fresh else {})
             self.enabled = True
             self._release_at = None
         return True, ''
@@ -344,17 +372,23 @@ class DexRobot:
             self._targets = {}
             self.mode = 'idle'
             self._release_at = None
+            self._warmup_done = False
+            self._warmup_pending = False
         return True, ''
 
     def set_mode(self, mode):
         if mode not in ('idle', 'follow', 'execute'):
             return False, f'不支持的模式 {mode}'
         with self._lock:
+            was_follow = self.mode == 'follow'
             if mode != 'execute':
                 self._trajectory = None
             self.mode = mode
             # 显式切模式视为有新意图，取消待执行的静置失能
             self._release_at = None
+            if (mode == 'follow' and not was_follow and not self._warmup_done
+                    and not self._targets and self.enabled and not self.estop):
+                self._warmup_pending = not self._start_follow_warmup_locked()
         return True, ''
 
     def set_joint_targets(self, targets):
@@ -387,6 +421,8 @@ class DexRobot:
 
         with self._lock:
             self._targets.update(applied)
+            self._warmup_done = True
+            self._warmup_pending = False
             self._release_at = None
         result = {'accepted': True, 'applied': applied}
         if rejected:
@@ -451,9 +487,39 @@ class DexRobot:
             self._command = dict(self._targets)
             self.mode = 'idle'
             self._release_at = None
+            self._warmup_done = False
+            self._warmup_pending = False
             self.estop = True
             self.estop_reason = 'software'
         self._events.append({'level': 'warning', 'message': '软件急停：已停止下发'})
+        return True
+
+    def _fresh_state_snapshot(self):
+        """全部可控关节都有新鲜读数时返回 {urdf: rad}，否则返回 None。"""
+        age = self.state_age()
+        if age is None or not math.isfinite(age) or age > STATE_FRESH_S:
+            return None
+        snapshot = {}
+        for urdf in CONTROLLABLE_ID_TO_URDF.values():
+            state = self._state.get(urdf)
+            if not state or not math.isfinite(state.get('position', float('nan'))):
+                return None
+            snapshot[urdf] = state['position']
+        return snapshot
+
+    def _start_follow_warmup_locked(self):
+        """用当前实测位姿播种全量目标，在用户操作前消耗机器人冷启动缓存。"""
+        if (self._warmup_done or self._targets or self._trajectory
+                or not self.enabled or self.estop):
+            return False
+        snapshot = self._fresh_state_snapshot()
+        if snapshot is None:
+            return False
+        self._targets = dict(snapshot)
+        self._command = dict(snapshot)
+        self._warmup_done = True
+        self._warmup_pending = False
+        self.log(f'[dex] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
         return True
 
     def get_joint_states(self):
