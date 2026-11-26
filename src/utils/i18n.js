@@ -241,12 +241,12 @@ export const translations = {
         'noFileOpen': '未打开文件',
 
         // 帮助对话框
-        'helpTitle': `Robot Viewer v${APP_VERSION}`,
+        'helpTitle': `Robot Editor v${APP_VERSION}`,
         'robot': '真机',
         'robotPanelTitle': '真机控制',
         'robotCatalogLabel': '机型选择',
         'about': '关于',
-        'aboutContent': 'Robot Viewer 是一个基于 Three.js 的网页端机器人模型 3D 查看器，提供直观的可视化界面，帮助您在浏览器中查看和分析机器人的结构、关节和物理属性，无需安装任何软件。<br><br>格式支持：URDF、Xacro、MJCF、USD（部分支持）<br>机器人类型：串联、分支结构及 MJCF 并联机构<br>并联机构支持关节联动，调整姿态时自动保持闭环。<br><br>由 <strong>范子琦</strong> 开发。',
+        'aboutContent': 'Robot Editor 是一个基于 Three.js 的网页端机器人模型 3D 查看器，提供直观的可视化界面，帮助您在浏览器中查看和分析机器人的结构、关节和物理属性，无需安装任何软件。<br><br>格式支持：URDF、Xacro、MJCF、USD（部分支持）<br>机器人类型：串联、分支结构及 MJCF 并联机构<br>并联机构支持关节联动，调整姿态时自动保持闭环。<br><br>由 <strong>范子琦</strong> 开发。',
         'projectHome': '项目主页',
         'email': '邮箱',
         'myGithub': '我的GitHub',
@@ -283,7 +283,6 @@ export const translations = {
         'dropHint': '拖拽机器人模型文件或文件夹到页面任意位置',
         'dropHintSub': '支持 URDF, Xacro, MJCF 格式<br>支持拖拽文件夹以加载mesh文件',
         'graphHint': '拖动: 移动 | 滚轮: 缩放 | 右键: 隐藏/显示 | Ctrl+左键: 测量',
-        'copyright': '© 2025 范子琦 版权所有。',
 
         // 模型信息
         'type': '类型',
@@ -565,12 +564,12 @@ export const translations = {
         'noFileOpen': 'No File Open',
 
         // Help dialog
-        'helpTitle': `Robot Viewer v${APP_VERSION}`,
+        'helpTitle': `Robot Editor v${APP_VERSION}`,
         'robot': 'Robot',
         'robotPanelTitle': 'Robot Control',
         'robotCatalogLabel': 'Model Select',
         'about': 'About',
-        'aboutContent': 'Robot Viewer is a web-based 3D viewer for robot models and scenes. Built on top of Three.js, it provides an intuitive interface for visualizing, editing, and simulating robots directly in the browser without any installation required. This tool helps you visualize and analyze robot structures, joints, and physical properties.<br><br>Format Support: URDF, Xacro, MJCF, USD (partial support)<br>Robot Types: Serial and branched robots, plus MJCF parallel mechanisms<br>Linked joints automatically maintain closed chains while editing parallel mechanism poses.<br><br>Developed by <strong>Ziqi Fan</strong>.',
+        'aboutContent': 'Robot Editor is a web-based 3D viewer for robot models and scenes. Built on top of Three.js, it provides an intuitive interface for visualizing, editing, and simulating robots directly in the browser without any installation required. This tool helps you visualize and analyze robot structures, joints, and physical properties.<br><br>Format Support: URDF, Xacro, MJCF, USD (partial support)<br>Robot Types: Serial and branched robots, plus MJCF parallel mechanisms<br>Linked joints automatically maintain closed chains while editing parallel mechanism poses.<br><br>Developed by <strong>Ziqi Fan</strong>.',
         'projectHome': 'Project Home',
         'email': 'Email',
         'myGithub': 'My GitHub',
@@ -607,7 +606,6 @@ export const translations = {
         'dropHint': 'Drag and drop robot model files or folders anywhere',
         'dropHintSub': 'Supports URDF, Xacro, MJCF formats<br>Supports folder dragging to load mesh files',
         'graphHint': 'Drag: Move | Scroll: Zoom | Right-click: Hide/Show | Ctrl+Click: Measure',
-        'copyright': '© 2025 Ziqi Fan. All rights reserved.',
 
         // Model info
         'type': 'Type',

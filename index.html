@@ -4,9 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
-    <title>Robot Viewer</title>
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-    <link rel="alternate icon" href="./favicon.svg">
+    <title>Robot Editor</title>
+    <link rel="icon" type="image/png" href="./docs/logo.png">
+    <link rel="alternate icon" type="image/png" href="./docs/logo.png">
     <!-- Blocking script: Set theme before rendering any content -->
     <script>
         (function() {
@@ -3486,23 +3486,6 @@
             font-family: monospace;
         }
 
-        #copyright-watermark {
-            position: fixed;
-            bottom: 5px;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: 10px;
-            color: var(--text-tertiary);
-            opacity: 0.5;
-            z-index: 999;
-            pointer-events: none;
-            user-select: none;
-            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-            letter-spacing: 0.3px;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-            text-align: center;
-        }
-
         #bottom-help-bar {
             position: fixed;
             bottom: 20px;
@@ -3530,11 +3513,6 @@
         body.animation-editor-open #bottom-help-bar {
             bottom: -48px;
             z-index: 1;
-            opacity: 0;
-            visibility: hidden;
-        }
-
-        body.animation-editor-open #copyright-watermark {
             opacity: 0;
             visibility: hidden;
         }
@@ -4277,7 +4255,7 @@
 
             <div id="floating-help-panel" class="floating-panel" style="display: none;">
                 <div class="floating-panel-header">
-                    <span data-i18n="helpTitle">Robot Viewer v1.0.0</span>
+                    <span data-i18n="helpTitle">Robot Editor v1.0.0</span>
                     <button class="panel-close-btn" data-panel="floating-help-panel">✕</button>
                 </div>
                 <div class="floating-panel-content">
@@ -4446,9 +4424,6 @@
             <span class="bottom-help-key" data-i18n="dragFile"></span>
             <span data-i18n="loadModel"></span>
         </div>
-    </div>
-
-    <div id="copyright-watermark" data-i18n="copyright">
     </div>
 
     <div id="ee-hud" class="ee-hud" hidden>
