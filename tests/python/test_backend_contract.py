@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import threading
 import time
 import types
 import unittest
@@ -69,7 +70,7 @@ class FakeNode:
         self.publishers.append(pub)
         return pub
 
-    def create_subscription(self, msg_cls, topic, callback, qos):
+    def create_subscription(self, msg_cls, topic, callback, qos, **_kwargs):
         sub = SimpleNamespace(msg_cls=msg_cls, topic=topic, callback=callback, qos=qos)
         self.subscriptions.append(sub)
         return sub
@@ -107,6 +108,9 @@ def install_fake_modules():
     qos_cls = lambda **kwargs: SimpleNamespace(**kwargs)  # noqa: E731
     policy = lambda: SimpleNamespace(BEST_EFFORT=object(), VOLATILE=object(), KEEP_LAST=object())  # noqa: E731
     rclpy = make_module('rclpy')
+    rclpy.__path__ = []
+    rclpy.callback_groups = make_module(
+        'rclpy.callback_groups', ReentrantCallbackGroup=type('ReentrantCallbackGroup', (), {}))
     rclpy.qos = make_module(
         'rclpy.qos',
         DurabilityPolicy=policy(),
@@ -131,6 +135,8 @@ def install_fake_modules():
         RobotState=FakeMsg,
         MotorCtrl=FakeMsg,
     )
+    make_module('sensor_msgs')
+    make_module('sensor_msgs.msg', Image=FakeMsg, CompressedImage=FakeMsg)
     make_module('mc_task_msgs')
     make_module(
         'mc_task_msgs.msg',
@@ -208,6 +214,42 @@ class BackendContractTest(unittest.TestCase):
                     self.assertTrue(callable(getattr(hands, name, None)), f'{model_id} hands 缺少 {name}')
                 for name in expected_camera_methods:
                     self.assertTrue(callable(getattr(cameras, name, None)), f'{model_id} cameras 缺少 {name}')
+
+    def test_dex_camera_list_includes_depth_and_compressed_hints(self):
+        _node, _robot, _hands, cameras, _jm = self.make_backends('walker-tienkung-dex')
+        described = {camera['id']: camera for camera in cameras.describe()}
+
+        self.assertIn('head_depth', described)
+        self.assertIn('waist_depth', described)
+        self.assertEqual(described['head_depth']['type'], 'depth')
+        self.assertIsNone(described['head_depth']['compressedTopic'])
+        self.assertTrue(described['head']['compressedTopic'].endswith('/compressed'))
+        self.assertTrue(described['waist']['compressedTopic'].endswith('/compressed'))
+
+    def test_dex_camera_worker_delivers_off_ros_callback(self):
+        node, _robot, _hands, cameras, _jm = self.make_backends('walker-tienkung-dex')
+        frames = []
+        ok, reason = cameras.subscribe(
+            'head', 4242, 30,
+            lambda data, width, height, stamp, size: frames.append(
+                (width, height, size, threading.current_thread().name)))
+        self.assertTrue(ok, reason)
+
+        sub = node.subscriptions[-1]
+        msg = SimpleNamespace(
+            encoding='rgb8', width=2, height=1,
+            data=bytes([255, 0, 0, 0, 255, 0]),
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0)),
+        )
+        sub.callback(msg)
+
+        deadline = time.monotonic() + 2.0
+        while not frames and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][:2], (2, 1))
+        self.assertTrue(frames[0][3].startswith('camera-worker-'))
+        cameras.shutdown()
 
     def test_dex_robot_shutdown_releases_resources(self):
         node, robot, _hands, _cameras, _jm = self.make_backends('walker-tienkung-dex')

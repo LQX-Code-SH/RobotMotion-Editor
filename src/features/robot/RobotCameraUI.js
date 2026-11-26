@@ -8,6 +8,8 @@ import { RobotBridgeClient } from './RobotBridgeClient.js';
  */
 
 const CAMERA_FPS = 10;
+// 桥接实测：compressed（尤其 <=640 的 JPEG 透传）可稳定 20fps；raw 保持 10fps。
+const CAMERA_FPS_COMPRESSED = 20;
 const FIRST_FRAME_TIMEOUT_MS = 2500;
 const PROBE_TIMEOUT_MS = 1500;
 const PROBE_INTERVAL_MS = 5000;
@@ -23,9 +25,9 @@ const CAMERA_LABELS = {
     wrist_right: '右腕相机',
 };
 
-// 腰/背相机在导航 Orin（192.168.41.3）上发布，跨机 DDS 大帧（约 2.7 MB）
-// 分片重组失败，网页订阅 ack 成功但永远收不到画面。暂从前端下架，待链路修复后恢复。
-const HIDDEN_CAMERAS = new Set(['waist', 'waist_depth', 'back', 'back_depth']);
+// Dex 的腰部相机服务在本体板内，不需要隐藏；仅隐藏 Pro 上经导航 Orin 跨机发布、
+// 分片重组失败的 back / back_depth 两路大帧（约 2.7 MB）。待链路修复后恢复。
+const HIDDEN_CAMERAS = new Set(['back', 'back_depth']);
 
 // 与 dex_bridge.CAMERA_SERVICES 保持一致：RGB 与深度共用同一个 systemd 服务。
 const CAMERA_SERVICES = {
@@ -221,8 +223,16 @@ export class RobotCameraUI {
                 this._renderMenu();
                 return;
             }
+
+            let fps = CAMERA_FPS;
+            if (ack.transport === 'compressed' && CAMERA_FPS_COMPRESSED !== CAMERA_FPS) {
+                const upgraded = await client.subscribeCamera(cameraId, CAMERA_FPS_COMPRESSED);
+                if (upgraded?.accepted) fps = CAMERA_FPS_COMPRESSED;
+                else this.log('warning', `${this._label(cameraId)} 压缩流提速失败，保持 ${CAMERA_FPS} fps`);
+            }
+
             this._armViewWatchdog(cameraId);
-            this.log('system', `相机预览：${this._label(cameraId)}（${ack.transport || 'raw'}）`);
+            this.log('system', `相机预览：${this._label(cameraId)}（${ack.transport || 'raw'}，${fps} fps）`);
         } catch (err) {
             this.availability.set(cameraId, false);
             this._showViewOverlay(cameraId, '相机连接失败', err?.message || String(err));

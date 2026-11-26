@@ -549,6 +549,7 @@ class DexBridge:
         self.ros_thread = None
         self.executor = None
         self._camera_pending = {}   # ws -> 上一帧是否仍在发送（帧推送背压）
+        self._camera_pending_lock = threading.Lock()  # 多路 worker 可能并发投递
         self._camera_dropped = {}   # ws -> 因背压丢弃的帧数（诊断用）
         self._service_actions = {}  # camera -> 上次启动/重启的时间戳（节流）
 
@@ -673,8 +674,8 @@ class DexBridge:
         bundle = backend_module.create_backends(self.ros_node, self.args, self.log)
         self.robot, self.hands, self.cameras = bundle.robot, bundle.hands, bundle.cameras
 
-        # 相机回调在独立的可重入回调组里（见 dex_camera），这里必须用多线程执行器：
-        # 单线程时一帧 11~35ms 的解码会直接顶掉 50Hz 的 /arm/cmd 定时器。
+        # 相机回调在独立的可重入回调组里（见 dex_camera），多线程执行器保证订阅回调
+        # 不与 50Hz /arm/cmd 互斥；实际解码/编码已搬到每路相机 worker。
         from rclpy.executors import MultiThreadedExecutor
         self.executor = MultiThreadedExecutor(num_threads=3)
         self.executor.add_node(self.ros_node)
@@ -820,8 +821,9 @@ class DexBridge:
                 self.cameras.unsubscribe_token(token)
             except Exception as exc:
                 self.log(f'[camera] 清理订阅失败：{exc}')
-        self._camera_pending.pop(ws, None)
-        self._camera_dropped.pop(ws, None)
+        with self._camera_pending_lock:
+            self._camera_pending.pop(ws, None)
+            self._camera_dropped.pop(ws, None)
         if channel == CHANNEL_CONTROL:
             self._release_when_no_control_client()
 
@@ -896,10 +898,11 @@ class DexBridge:
         """
         if not self.loop or self.loop.is_closed():
             return
-        if self._camera_pending.get(ws):
-            self._camera_dropped[ws] = self._camera_dropped.get(ws, 0) + 1
-            return
-        self._camera_pending[ws] = True
+        with self._camera_pending_lock:
+            if self._camera_pending.get(ws):
+                self._camera_dropped[ws] = self._camera_dropped.get(ws, 0) + 1
+                return
+            self._camera_pending[ws] = True
 
         async def send_frame():
             # 弱网/卡顿时 send 可能长期挂起：必须给上限，否则 _camera_pending
@@ -915,10 +918,11 @@ class DexBridge:
             except Exception:
                 error = None
             # 连接已断开时不再保留状态，避免表无限增长
-            if ws in self.clients:
-                self._camera_pending[ws] = False
-            else:
-                self._camera_pending.pop(ws, None)
+            with self._camera_pending_lock:
+                if ws in self.clients:
+                    self._camera_pending[ws] = False
+                else:
+                    self._camera_pending.pop(ws, None)
             if error is not None:
                 self.log(f'[camera] 帧推送失败：{type(error).__name__}: {error}')
 

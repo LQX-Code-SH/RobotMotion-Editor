@@ -3,23 +3,28 @@
 """天工 DEX 相机话题订阅与 JPEG 推流。
 
 相机话题（xhumanoid_sdk/core/topics.py）：
-  /ob_camera_head/color/image_raw
-  /ob_camera_waist/color/image_raw
-  /ob_camera_wrist_left/color/image_raw
-  /ob_camera_wrist_right/color/image_raw
+  /ob_camera_head/color/image_raw[ /compressed ]
+  /ob_camera_head/depth/image_raw
+  /ob_camera_waist/color/image_raw[ /compressed ]
+  /ob_camera_waist/depth/image_raw
+  /ob_camera_wrist_left/color/image_raw[ /compressed ]
+  /ob_camera_wrist_right/color/image_raw[ /compressed ]
 
 传输选择（真机实测口径，参考 Thinker-IL-LAB 的 ros2_deploy_bridge）：
-- 优先订阅 ``<topic>/compressed``（``sensor_msgs/CompressedImage``）。raw
+- 彩色流优先订阅 ``<topic>/compressed``（``sensor_msgs/CompressedImage``）。raw
   1280x720 在 rclpy 里反序列化约 35 ms/帧，桥接只能转出 10~16 fps；
   compressed 解码+缩放+重编码约 11 ms/帧，可稳定 ~20 fps。
-- 该路没有 compressed 发布端时回退 raw。
+- 该路没有 compressed 发布端时回退 raw；深度流没有压缩发布端，保持 raw。
 - 已经是 JPEG 且宽度不超过上限时直接透传，不再解码重编码。
 
 QoS：相机流统一 BEST_EFFORT + KEEP_LAST(10)。BEST_EFFORT 订阅能兼容
 RELIABLE 与 BEST_EFFORT 两种发布端，反向不成立。
 
 编码：优先使用 OpenCV（cv2.imencode）转 JPEG；未安装 cv2 时相机功能禁用并告警。
-按需订阅：有客户端请求某路相机时才创建订阅，全部取消后销毁，避免占用带宽。
+按需订阅：有客户端请求某路相机时才创建订阅，底层订阅复用至进程退出。
+
+帧处理：ROS 回调只拷贝数据并入队；每路相机一个独立 worker 做解码/缩放/编码，
+队列只保留最新一帧。机型差异由 cameras/camera_types 参数隔离，worker 逻辑通用。
 """
 
 from __future__ import annotations
@@ -27,16 +32,26 @@ from __future__ import annotations
 import base64
 import threading
 import time
+from collections import deque
 
 CAMERAS = {
     'head': '/ob_camera_head/color/image_raw',
+    'head_depth': '/ob_camera_head/depth/image_raw',
     'waist': '/ob_camera_waist/color/image_raw',
+    'waist_depth': '/ob_camera_waist/depth/image_raw',
     'wrist_left': '/ob_camera_wrist_left/color/image_raw',
     'wrist_right': '/ob_camera_wrist_right/color/image_raw',
 }
 
 COMPRESSED_TOPICS = {key: f'{topic}/compressed' for key, topic in CAMERAS.items()}
-CAMERA_TYPES = {key: 'color' for key in CAMERAS}
+CAMERA_TYPES = {
+    'head': 'color',
+    'head_depth': 'depth',
+    'waist': 'color',
+    'waist_depth': 'depth',
+    'wrist_left': 'color',
+    'wrist_right': 'color',
+}
 
 DEFAULT_FPS = 10
 MAX_WIDTH = 640
@@ -97,11 +112,12 @@ class CameraManager:
         }
         self._lock = threading.Lock()
         self._create_lock = threading.Lock()  # 序列化订阅创建，避免并发重复建 sub
-        self._entries = {}        # camera_id -> {sub, transport, topic, viewers, lastFrameAt}
+        self._stopping = threading.Event()
+        self._entries = {}        # camera_id -> entry（含独立 worker 与最新帧队列）
         self._cv2 = None
         self._qos = None
-        # 相机回调放在独立（可重入）回调组：由 MultiThreadedExecutor 与关节定时器并行执行，
-        # 单帧解码/编码再慢也不会推迟 50Hz 的 /arm/cmd。
+        # 相机回调放在独立（可重入）回调组；解码/编码已移到每路 worker，
+        # ROS 回调只做拷贝+入队，不会推迟 50Hz 的 /arm/cmd。
         self._group = None
         try:
             import cv2  # noqa: F401
@@ -128,6 +144,7 @@ class CameraManager:
                 'subscribed': entry is not None,
                 'transport': entry.get('transport') if entry else None,
                 'lastFrameAgeMs': None if not last else int((now - last) * 1000),
+                'workerDropped': entry.get('dropped', 0) if entry else 0,
             })
         return cameras
 
@@ -214,9 +231,20 @@ class CameraManager:
                         'topic': topic,
                         'viewers': {},
                         'lastFrameAt': 0.0,
+                        'queue': deque(maxlen=1),
+                        'cond': threading.Condition(),
+                        'stop': threading.Event(),
+                        'thread': None,
+                        'dropped': 0,
                     }
                     self._entries[camera_id] = entry
                     self.log(f'[camera] 订阅 {topic}（{transport}）')
+
+                thread = threading.Thread(
+                    target=self._camera_worker, args=(camera_id, entry),
+                    name=f'camera-worker-{camera_id}', daemon=True)
+                entry['thread'] = thread
+                thread.start()
 
         with self._lock:
             current = self._entries.get(camera_id)
@@ -233,22 +261,40 @@ class CameraManager:
         # 只摘掉观看者，**不在 WebSocket 线程销毁 rclpy subscription**。
         # 底层订阅保留并复用：相机最多 6 路，常驻成本可接受；销毁统一留到
         # shutdown()（进程退出）执行，避免与执行器中的回调并发触发 use-after-free。
+        empty = False
         with self._lock:
             entry = self._entries.get(camera_id)
             if entry is None:
                 return
             if token in entry['viewers']:
                 entry['viewers'].pop(token, None)
+                empty = not entry['viewers']
                 self.log(f'[camera] 取消预览 {camera_id}（保留底层订阅）')
+        if empty:
+            with entry['cond']:
+                entry['queue'].clear()
 
     def unsubscribe_token(self, token):
         for camera_id in list(self._entries):
             self.unsubscribe(camera_id, token)
 
     def shutdown(self):
-        for camera_id in list(self._entries):
+        self._stopping.set()
+        entries = list(self._entries.values())
+        for entry in entries:
+            entry['stop'].set()
+            with entry['cond']:
+                entry['cond'].notify_all()
+        for entry in entries:
+            thread = entry.get('thread')
+            if thread and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=2.0)
+            dropped = entry.get('dropped', 0)
+            if dropped:
+                self.log(f'[camera] {entry["topic"]} worker 退出（队列丢弃 {dropped} 帧）')
+        for camera_id, entry in list(self._entries.items()):
             try:
-                self.node.destroy_subscription(self._entries[camera_id]['sub'])
+                self.node.destroy_subscription(entry['sub'])
             except Exception:
                 pass
         self._entries = {}
@@ -256,21 +302,29 @@ class CameraManager:
     # ---------- 帧处理 ----------
 
     def _take_viewers(self, camera_id):
-        """按各路 fps 节流，返回本轮要推送的回调列表。"""
+        """按各路 fps 节流，返回本轮要推送的 (token, callback) 列表。"""
         entry = self._entries.get(camera_id)
         if entry is None or not entry['viewers']:
             return None, []
         now = time.monotonic()
         targets = []
         with self._lock:
-            for viewer in entry['viewers'].values():
+            for token, viewer in list(entry['viewers'].items()):
                 interval = 1.0 / viewer['fps']
                 if now - viewer['last'] >= interval:
                     viewer['last'] = now
-                    targets.append(viewer['cb'])
-            if targets:
-                entry['lastFrameAt'] = now
+                    targets.append((token, viewer['cb']))
         return entry, targets
+
+    def _live_targets(self, camera_id, targets):
+        """投递前再确认观看者仍存在，避免把过期帧推给已断开连接。"""
+        with self._lock:
+            entry = self._entries.get(camera_id)
+            if entry is None or not entry['viewers']:
+                return []
+            viewers = entry['viewers']
+            return [(token, cb) for token, cb in targets
+                    if token in viewers and viewers[token]['cb'] is cb]
 
     def _deliver(self, targets, jpeg, width, height, stamp):
         # 协议里 data 是 base64 字符串（JSON 不接受 bytes）；每帧只编码一次
@@ -278,11 +332,74 @@ class CameraManager:
             data = base64.b64encode(jpeg).decode('ascii')
         except Exception:
             return
-        for cb in targets:
+        for _token, cb in targets:
             try:
                 cb(data, width, height, stamp, len(jpeg))
             except Exception as exc:
                 self.log(f'[camera] 推流回调异常：{exc}')
+
+    def _camera_worker(self, camera_id, entry):
+        """每路相机一个 worker：解码/缩放/编码不占用 rclpy 执行器线程。"""
+        cv2 = self._cv2
+        while not entry['stop'].is_set():
+            with entry['cond']:
+                while not entry['queue'] and not entry['stop'].is_set():
+                    entry['cond'].wait(timeout=1.0)
+                if entry['stop'].is_set():
+                    break
+                job = entry['queue'].popleft()
+            try:
+                targets = self._live_targets(camera_id, job['targets'])
+                if targets:
+                    self._process_job(cv2, job, targets)
+                    with self._lock:
+                        current = self._entries.get(camera_id)
+                        if current:
+                            current['lastFrameAt'] = time.monotonic()
+            except Exception as exc:
+                self.log(f'[camera] {camera_id} worker 帧处理异常（已丢弃该帧）：'
+                         f'{type(exc).__name__}: {exc}')
+
+    def _enqueue_frame(self, camera_id, job):
+        """入队最新帧；队列满时丢弃旧帧，避免追帧。"""
+        entry, targets = self._take_viewers(camera_id)
+        if entry is None or not targets:
+            return
+        job['targets'] = targets
+        with entry['cond']:
+            if entry['stop'].is_set() or self._stopping.is_set():
+                return
+            if entry['queue']:
+                entry['queue'].clear()
+                entry['dropped'] += 1
+            entry['queue'].append(job)
+            entry['cond'].notify()
+
+    def _process_job(self, cv2, job, targets):
+        if cv2 is None:
+            return
+        if job['kind'] == 'compressed':
+            self._process_compressed(cv2, job, targets)
+        else:
+            self._process_image(cv2, job, targets)
+
+    def _process_compressed(self, cv2, job, targets):
+        data = job['data']
+        size = _jpeg_size(data)
+        if size and size[0] <= MAX_WIDTH and ('jpeg' in job['fmt'] or 'jpg' in job['fmt']):
+            self._deliver(targets, data, size[0], size[1], job['stamp'])
+            return
+        frame = self._decode_compressed(cv2, data)
+        if frame is None:
+            return
+        self._encode_and_deliver(cv2, targets, frame, job['stamp'])
+
+    def _process_image(self, cv2, job, targets):
+        frame = self._decode(cv2, job['encoding'], job['data'],
+                             job['height'], job['width'])
+        if frame is None:
+            return
+        self._encode_and_deliver(cv2, targets, frame, job['stamp'])
 
     @staticmethod
     def _stamp(msg):
@@ -292,58 +409,36 @@ class CameraManager:
             return 0.0
 
     def _on_compressed(self, camera_id, msg):
-        """rclpy 回调入口：异常必须就地吞掉。
+        """rclpy 回调：只拷贝数据并入队，解码/编码留给 worker。
 
-        未捕获异常会冲出 rclpy.spin()，整个执行器随之退出——遥测、关节命令、相机
-        同时停摆，但 WebSocket 仍在应答（现场表现为"服务假死"，且 systemd 不重启）。
+        异常必须就地吞掉：未捕获异常会冲出 rclpy.spin()，整个执行器随之退出，
+        表现为 WebSocket 还活着但关节/相机回调全停。
         """
         try:
-            self._handle_compressed(camera_id, msg)
+            self._enqueue_frame(camera_id, {
+                'kind': 'compressed',
+                'data': bytes(msg.data),
+                'fmt': str(getattr(msg, 'format', '') or '').lower(),
+                'stamp': self._stamp(msg),
+            })
         except Exception as exc:
-            self.log(f'[camera] {camera_id} compressed 帧处理异常（已丢弃该帧）：'
+            self.log(f'[camera] {camera_id} compressed 入队异常（已丢弃该帧）：'
                      f'{type(exc).__name__}: {exc}')
-
-    def _handle_compressed(self, camera_id, msg):
-        cv2 = self._cv2
-        if cv2 is None:
-            return
-        entry, targets = self._take_viewers(camera_id)
-        if not targets:
-            return
-
-        data = bytes(msg.data)
-        size = _jpeg_size(data)
-        fmt = (getattr(msg, 'format', '') or '').lower()
-        # JPEG 且无需缩放时直接透传，省掉一次解码+重编码
-        if size and size[0] <= MAX_WIDTH and ('jpeg' in fmt or 'jpg' in fmt):
-            self._deliver(targets, data, size[0], size[1], self._stamp(msg))
-            return
-
-        frame = self._decode_compressed(cv2, data)
-        if frame is None:
-            return
-        self._encode_and_deliver(cv2, targets, frame, self._stamp(msg))
 
     def _on_image(self, camera_id, msg):
-        """同 _on_compressed：raw 回退路径同样不允许异常逃逸到执行器。"""
+        """raw 回退路径同样只做拷贝+入队。"""
         try:
-            self._handle_image(camera_id, msg)
+            self._enqueue_frame(camera_id, {
+                'kind': 'image',
+                'data': bytes(msg.data),
+                'encoding': msg.encoding,
+                'height': int(msg.height),
+                'width': int(msg.width),
+                'stamp': self._stamp(msg),
+            })
         except Exception as exc:
-            self.log(f'[camera] {camera_id} raw 帧处理异常（已丢弃该帧）：'
+            self.log(f'[camera] {camera_id} raw 入队异常（已丢弃该帧）：'
                      f'{type(exc).__name__}: {exc}')
-
-    def _handle_image(self, camera_id, msg):
-        cv2 = self._cv2
-        if cv2 is None:
-            return
-        entry, targets = self._take_viewers(camera_id)
-        if not targets:
-            return
-
-        frame = self._decode(cv2, msg)
-        if frame is None:
-            return
-        self._encode_and_deliver(cv2, targets, frame, self._stamp(msg))
 
     def _encode_and_deliver(self, cv2, targets, frame, stamp):
         image, width, height = frame
@@ -371,31 +466,32 @@ class CameraManager:
                                interpolation=cv2.INTER_AREA)
         return image, image.shape[1], image.shape[0]
 
-    def _decode(self, cv2, msg):
-        """sensor_msgs/Image -> (BGR ndarray, width, height)。"""
+    def _decode(self, cv2, encoding, data, height, width):
+        """已拷贝的图像字节 -> (BGR ndarray, width, height)。
+
+        入参 data 必须是 bytes 拷贝，不能引用 rclpy 回调结束后可能复用的 msg.data。
+        """
         try:
-            encoding = msg.encoding
-            height, width = int(msg.height), int(msg.width)
             if encoding in ('rgb8', 'RGB8'):
                 import numpy as np
-                img = np.frombuffer(msg.data, dtype=np.uint8).reshape(height, width, 3)
+                img = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
                 img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
             elif encoding in ('bgr8', 'BGR8'):
                 import numpy as np
-                img = np.frombuffer(msg.data, dtype=np.uint8).reshape(height, width, 3).copy()
+                img = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).copy()
             elif encoding in ('rgba8', 'RGBA8'):
                 import numpy as np
-                img = np.frombuffer(msg.data, dtype=np.uint8).reshape(height, width, 4)
+                img = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)
                 img = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
             elif encoding in ('bgra8', 'BGRA8'):
                 import numpy as np
-                img = np.frombuffer(msg.data, dtype=np.uint8).reshape(height, width, 4)
+                img = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)
                 img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
             elif encoding in ('16UC1', 'mono16', 'MONO16'):
                 # Orbbec 深度（单位 mm）。按参考实现的 depth_clip_mm=4000 映射到 8bit
                 # 灰度，仅用于网页预览；不参与任何测量或控制。
                 import numpy as np
-                depth = np.frombuffer(msg.data, dtype=np.uint16).reshape(height, width)
+                depth = np.frombuffer(data, dtype=np.uint16).reshape(height, width)
                 depth = np.clip(depth, 0, 4000).astype(np.float32) / 4000.0
                 gray = (depth * 255.0).astype(np.uint8)
                 img = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
