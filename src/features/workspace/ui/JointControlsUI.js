@@ -243,14 +243,15 @@ export class JointControlsUI {
         if (model.constraints?.size) orderedJoints.sort((a, b) => Number(!!b.actuated) - Number(!!a.actuated));
 
         // 按 头 / 左右臂 / 左右手 / 腰 / 左右腿 / 其他 分组，组内保持原有顺序。
-        // 手部只展示主动关节：Inspire RH56 的 *_dip_joint、BrainCo 的 *_distal_joint
-        // 由主动关节耦合驱动，真机无独立电机（Inspire 13 个主动自由度而非 URDF 的 18 个）。
+        // 手部只展示主动关节：URDF <mimic> 随动关节（如 Pro 的 *_thumb_3/4_joint、
+        // *_index_2_joint 等每手 6 个）及 Inspire *_dip_joint / BrainCo *_distal_joint
+        // 由主动关节耦合驱动，真机无独立电机，面板不展示。
         const grouped = new Map();
         orderedJoints.forEach((joint) => {
             if (!isScalarJoint(joint)) return;
             const group = classifyJointPart(joint.name);
             const isHandGroup = group === 'hand' || group.endsWith('Hand');
-            if (isHandGroup && isPassiveHandJoint(joint.name)) return;
+            if (isHandGroup && isPassiveHandJoint(joint)) return;
             if (!grouped.has(group)) grouped.set(group, []);
             grouped.get(group).push(joint);
         });

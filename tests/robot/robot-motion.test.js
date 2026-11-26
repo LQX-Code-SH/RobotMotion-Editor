@@ -7,6 +7,7 @@ import {
     degToRad,
     handPoseFromState,
     homeTargetsFor,
+    inferJointGroup,
     normalizeJointValue,
     planClipHands,
     planHandMove,
@@ -71,6 +72,12 @@ test('selectUpperBodyTargets infers groups by name when profile has no group', (
 test('upperBodyJointNames excludes legs and hands', () => {
     assert.deepEqual(upperBodyJointNames(device),
         ['shoulder_pitch_l_joint', 'waist_yaw_joint', 'head_yaw_joint']);
+});
+
+test('inferJointGroup recognises TienKung Pro body_yaw_joint as waist', () => {
+    assert.equal(inferJointGroup('body_yaw_joint'), 'waist');
+    assert.equal(inferJointGroup('body_pitch_joint'), 'waist');
+    assert.equal(inferJointGroup('body_imu_joint'), null);
 });
 
 test('homeTargetsFor defaults to 0 and honours overrides', () => {

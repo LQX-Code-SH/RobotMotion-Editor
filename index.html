@@ -3876,6 +3876,87 @@
             background: rgba(10, 132, 255, 0.35);
         }
 
+        .robot-camera-window {
+            position: fixed;
+            width: 360px;
+            height: 260px;
+            min-width: 220px;
+            min-height: 160px;
+            max-width: 90vw;
+            max-height: 80vh;
+            resize: both;
+            overflow: hidden;
+            z-index: 1300;
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px) saturate(150%);
+            -webkit-backdrop-filter: blur(20px) saturate(150%);
+            border: 0.5px solid var(--glass-border);
+            border-radius: 12px;
+            box-shadow: var(--glass-shadow);
+            color: var(--text-primary);
+        }
+
+        .robot-camera-window-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            height: 28px;
+            padding: 0 8px;
+            cursor: move;
+            user-select: none;
+            font-size: 12px;
+            background: rgba(255, 255, 255, 0.05);
+        }
+
+        .robot-camera-window-title {
+            flex: 1;
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .robot-camera-window-fps {
+            font-size: 10px;
+            color: var(--text-tertiary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .robot-camera-window-close {
+            padding: 0 2px;
+            border: 0;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 15px;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        .robot-camera-window-close:hover {
+            color: #ff453a;
+        }
+
+        .robot-camera-window-body {
+            position: relative;
+            height: calc(100% - 28px);
+            background: #000;
+            line-height: 0;
+        }
+
+        .robot-camera-window-body img {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .camera-menu-check {
+            display: inline-block;
+            width: 12px;
+            color: var(--accent);
+            text-align: center;
+        }
+
         .robot-camera-panel {
             position: fixed;
             right: 16px;

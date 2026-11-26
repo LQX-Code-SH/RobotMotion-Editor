@@ -2,19 +2,20 @@
 # -*- coding: utf-8 -*-
 """TienKung Pro 关节映射表：SDK 电机 ID <-> URDF 关节名 <-> 限位。
 
-数据来源（离线整理，真机需微动核对）：
-- /home/liu/work/UBTECH-IL-LAB/ubt_sim/teleoperation/control/tienkung_pro/constants.py:8-35
-- /home/liu/work/UBTECH-IL-LAB/ubt_sim/teleoperation/bridges/tienkung_pro/bridge_config.yaml
+数据来源：
+- 电机 ID / 关节名 / 限位：离线整理自 ubt_sim（部分需真机微动核对）
+- spd 单位：2026-11-26 真机核对为 rad/s（与 Dex 一致），见 pro_robot.py 头部说明
 
 与 Dex 的差异：
-- 消息族 bodyctrl_msgs / CmdSetMotorPosition（`name`=电机 ID, `pos` rad, `spd` rpm）
+- 消息族 bodyctrl_msgs / CmdSetMotorPosition（`name`=电机 ID, `pos` rad, `spd` rad/s, `cur` A）
 - 头部 3 个 ID（1/2/3），Dex 只有 1/2
 - 腰只有 body_yaw（ID 31）
 
-⚠️ 真机适配待核对项：
-- `elbow_yaw_l/r_joint` 对应关系（Dex 侧标注为推断）
-- 关节限位来自 ubt_sim，需与真机实测行程比对
-- spd 单位是 rpm，与 Dex 的 rad/s 不同
+真机核对状态（2026-11-26）：
+- 已核对：电机 ID（头 1/2/3、臂 11~17/21~27、腰 31）、pos=rad、spd=rad/s、cur=A、
+  状态 MotorStatusMsg 字段 speed/current、急停 /power/board/key_status。
+- 仍待微动核对：`elbow_yaw_l/r_joint` 对应关系（Dex 侧标注为推断）、
+  关节限位（来自 ubt_sim，需与真机实测行程比对）。
 """
 
 # group: (sdk_id, sdk_name, urdf_joint_name, lower, upper)
@@ -103,7 +104,13 @@ def joint_descriptors():
 
 
 def hands_joint_map(vendor, side):
-    """Pro 6 通道 Inspire 手 → URDF 关节名（供视口同步，待真机核对顺序）。"""
+    """Pro 6 通道 Inspire 手 → URDF 关节名（供视口同步）。
+
+    顺序按厂商文档 8.11.1 的 MOTOR_FINGER_* 常量（1 小指、2 无名指、3 中指、
+    4 食指、5 拇指弯曲、6 拇指旋转，左右同序），并与参考实现核对：
+    /home/nvidia/vla/TienKung-IL-LAB/ubt_IL/tienkung/lerobot_robot_tienkung/
+    lerobot_robot_tienkung/constants.py:34-51。
+    """
     prefix = 'left' if side == 'left' else 'right'
     return [
         f'{prefix}_little_1_joint',

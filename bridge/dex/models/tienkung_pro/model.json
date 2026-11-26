@@ -4,7 +4,7 @@
   "backend": "models.tienkung_pro.backend",
   "jointMap": "models.tienkung_pro.joint_map",
   "capabilities": {
-    "camera": false,
+    "camera": true,
     "trajectory": true,
     "hands": true,
     "releaseAfterS": true

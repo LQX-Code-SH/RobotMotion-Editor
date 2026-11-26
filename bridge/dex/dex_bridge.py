@@ -131,7 +131,11 @@ CAMERA_CHANNEL_TYPES = {
 # 网页手动启动/重启相机服务：只允许这些固定映射，不接受任意服务名。
 CAMERA_SERVICES = {
     'head': 'orbbec_head.service',
+    'head_depth': 'orbbec_head.service',
     'waist': 'orbbec_waist.service',
+    'waist_depth': 'orbbec_waist.service',
+    'back': 'orbbec_back.service',
+    'back_depth': 'orbbec_back.service',
     'wrist_left': 'realsense_wrist_left.service',
     'wrist_right': 'realsense_wrist_right.service',
 }
@@ -896,7 +900,13 @@ class DexBridge:
             self._camera_dropped[ws] = self._camera_dropped.get(ws, 0) + 1
             return
         self._camera_pending[ws] = True
-        future = asyncio.run_coroutine_threadsafe(self.send(ws, payload), self.loop)
+
+        async def send_frame():
+            # 弱网/卡顿时 send 可能长期挂起：必须给上限，否则 _camera_pending
+            # 永远为 True，后续帧全被当成背压丢弃，网页表现为“相机无信号”。
+            await asyncio.wait_for(self.send(ws, payload), timeout=3.0)
+
+        future = asyncio.run_coroutine_threadsafe(send_frame(), self.loop)
 
         def _report(done):
             error = None

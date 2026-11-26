@@ -12,6 +12,7 @@ import {
     HAND_JOINT_GROUP,
     HAND_MIN_DURATION_MS,
     HAND_SEND_HZ,
+    HOME_JOINT_VALUES_BY_MODEL,
     MOTION_DONE_MARGIN_MS,
     TELEMETRY_MAX_AGE_MS,
     TRAJECTORY_FPS,
@@ -1570,8 +1571,8 @@ export class RobotConnectionUI {
     }
 
     /**
-     * 真机回零：从当前位姿插值回到关节 home 点（默认 0 rad），手部张开。
-     * home 值集中在 robotMotion.HOME_JOINT_VALUES，按现场要求改一处即可。
+     * 真机回零：优先用面板「重置零点」记录值；未记录时用机型专属实采零点
+     * （robotMotion.HOME_JOINT_VALUES_BY_MODEL），再无则回落 0 rad。
      */
     async homeRobot() {
         if (!this._requireConnected(true)) return;
@@ -1585,7 +1586,8 @@ export class RobotConnectionUI {
         const saved = this._loadHomePose();
         const vendor = this.device?.hands?.vendor || 'none';
         const handHome = saved && saved.vendor === vendor ? saved.hands : null;
-        const targets = homeTargetsFor(names, saved?.joints || {});
+        const modelHome = HOME_JOINT_VALUES_BY_MODEL[this.device?.model] || null;
+        const targets = homeTargetsFor(names, saved?.joints || modelHome || {});
 
         let detail;
         if (saved?.joints) {

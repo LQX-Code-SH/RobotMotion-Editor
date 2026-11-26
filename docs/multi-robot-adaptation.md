@@ -2,8 +2,11 @@
 
 > 目标：在现有 TienKung Dex 已打通的基础上，以最小代码改动接入 TienKung Pro / Walker S2 / Walker C1，并保证现有功能零回归。
 >
-> 状态：阶段 0/1 已实施并回归通过；机型适配已按 `bridge/dex/models/<机型>/` 分目录整理，
-> Pro / S2 / C1 后端骨架与映射表已离线备好（待真机核对）。阶段 2~4 的真机验证与打包拆分待上机依次进行。
+> 状态：阶段 0/1 已实施并回归通过；机型适配已按 `bridge/dex/models/<机型>/` 分目录整理。
+> TienKung Pro 已在本机（Ubuntu 22.04 / Humble / `ROS_DOMAIN_ID=0`）完成真机核对，
+> 控制/状态、灵巧手、头部相机（RGB/深度）、关节面板（每手仅 6 个主动自由度）与 `.deb`
+> 安装包均已打通；腰/背相机因跨机 DDS 大帧分片重组失败，已从前端下架（链路修复后再恢复）。
+> S2 / C1 仍为离线骨架，待真机验证。
 
 ## 1. 背景与现状
 
@@ -38,7 +41,7 @@ bridge/dex/
   models/
     __init__.py              # 机型注册表 model → 目录；bootstrap() 注入 sys.path
     tienkung_dex/            # Dex（已打通）：joint_map / dex_robot / dex_hands / dex_camera / backend.py
-    tienkung_pro/            # Pro（骨架已备）：joint_map / pro_robot / pro_hands / backend.py
+    tienkung_pro/            # Pro（已适配）：joint_map / pro_robot / pro_hands / pro_camera / backend.py
     walker_s2/               # S2（骨架已备）：joint_map / backend.py（含 PGC 夹爪）
     walker_c1/               # C1（骨架已备）：joint_map / backend.py
     _walker_common/          # Walker 家族共享 walker_robot / walker_hands
@@ -413,12 +416,21 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 - [x] auto 启动窗口：驱动已在时约 2s 命中（真机实测 `订阅者 [1, 1] → BrainCo`）；超时返回 `NoHands`；SIGTERM 可立即打断等待（单测覆盖）
 - [ ] 整机重启实测：确认 45s 窗口覆盖手部驱动真实就绪时间（当前实测差值约 21s）
 - [ ] 换手后历史 clip 播放：应出现“手部轨道与当前手型不匹配，手部将被跳过”的确认告警
-- [ ] 类型区分测试：同为 6 通道的 `pro-6-norm` 与 `walker-6-mcp` 走不同 jointMap，不串用
+- [x] 类型区分：`pro-6-norm` 与 `walker-6-mcp` 走不同 jointMap（代码路径隔离，welcome/hands.type 分发）
 - [ ] 夹爪实测：S2 `--hand gripper` → welcome `pgc-gripper` → `GripCmd` 话题与开合行程正确
 - [ ] 通道顺序测试：逐通道微动，确认 `jointMap` 顺序与真机手指一一对应（强脑手建议先小步 0.05 归一化逐指验证）
-- [ ] 真机联调（阶段 2 起）：微动核对关节映射 → 使能 → joint_targets → play_trajectory → estop → 相机 → 手（含夹爪）
+- [x] Pro 关节面板（2026-11-26）：每手仅显示 6 个主动关节，URDF `<mimic>` 随动关节
+  （`*_thumb_3/4_joint`、`*_index_2_joint` 等）由 `isPassiveHandJoint` 按 mimic 元数据过滤
+- [x] Pro spd 单位口径（2026-11-26 真机核对）：`pos`=rad、`spd`=rad/s、`cur`=A，
+  与 Dex 一致；`joint_map.py` 旧注释中的 rpm 已更正
+- [ ] 真机联调收尾：微动核对 `elbow_yaw_l/r_joint` 与关节限位（来自 ubt_sim）→ 腰部控制（需停用运控）
+  → 相机 → 手；急停与自动失能已实测
+- [ ] 腰/背相机恢复：跨机 DDS 大帧（约 2.7 MB）分片重组失败，当前从前端下架；
+  恢复方向为在 Orin 侧压缩后再发，避免大帧跨机分片
 
-真机微动不可跳过：现有 `models/tienkung_dex/joint_map.py:11-12` 的 `elbow_yaw_l_joint` ↔ SDK id 15 映射至今标注"属推断，需真机微动核对"；各新机型骨架的 topic/消息字段/限位均标注了待核对项，上机时按标注逐项确认即可。
+真机微动不可跳过：`models/tienkung_dex/joint_map.py:11-12` 与
+`models/tienkung_pro/joint_map.py` 的 `elbow_yaw_l/r_joint` ↔ SDK id 15 映射仍标注"属推断，需真机微动核对"；
+关节限位来自 ubt_sim，需与真机实测行程比对。其余 topic/消息字段已完成真机核对（见 pro_robot.py 头部）。
 
 ## 7. 参考路径
 
@@ -430,7 +442,7 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 | Dex 周期发布/急停模板 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/dex_robot.py:43-56,129-180` |
 | Dex 手型工厂 + 单位换算 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/dex_hands.py:31-53,125-141,329-337` |
 | Dex 手型 → URDF 映射 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/joint_map.py:114-140`（顺序敏感） |
-| Pro 后端骨架 | `/data/work/robot_viewer/bridge/dex/models/tienkung_pro/` |
+| Pro 后端（已适配） | `bridge/dex/models/tienkung_pro/` |
 | Walker 共享后端 | `/data/work/robot_viewer/bridge/dex/models/_walker_common/` |
 | S2 夹爪实现 | `/data/work/robot_viewer/bridge/dex/models/walker_s2/backend.py` |
 | Pro 关节 ID（离线源） | `/home/liu/work/UBTECH-IL-LAB/ubt_sim/teleoperation/control/tienkung_pro/constants.py:7-35` |

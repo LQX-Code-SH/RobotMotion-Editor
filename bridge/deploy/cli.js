@@ -14,7 +14,23 @@
  * 密码：优先读环境变量 ROBOT_SSH_PASSWORD，否则在终端里隐藏输入。
  * 也支持 `--password-stdin`（从管道读一行），便于自动化。
  */
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { deploy, action, listFirmwares } from './deployer.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const HOST_CREDENTIALS = join(__dirname, 'hosts.local.json');
+
+function localCredentials(firmwareId, host) {
+    if (!host || !existsSync(HOST_CREDENTIALS)) return null;
+    try {
+        const config = JSON.parse(readFileSync(HOST_CREDENTIALS, 'utf-8'));
+        return config?.[firmwareId]?.hosts?.[host] || null;
+    } catch {
+        return null;
+    }
+}
 
 const HELP = `用法：
   node bridge/deploy/cli.js list
@@ -112,8 +128,10 @@ function readPassword(prompt) {
     });
 }
 
-async function resolvePassword(options) {
+async function resolvePassword(options, fallback = '') {
     if (process.env.ROBOT_SSH_PASSWORD) return process.env.ROBOT_SSH_PASSWORD;
+    if (options.password && options.password !== true) return options.password;
+    if (fallback) return fallback;
     if (options['password-stdin']) return readPassword('');
     return readPassword('机器人登录密码: ');
 }
@@ -183,8 +201,10 @@ async function main() {
         return;
     }
 
+    const firmwareId = options.firmware || 'tienkung_dex';
     const host = options.host;
-    const username = options.user || options.username;
+    const stored = localCredentials(firmwareId, host);
+    const username = options.user || options.username || stored?.username;
     if (!host || !username) {
         console.error('缺少 --host 或 --user\n');
         console.log(HELP);
@@ -192,7 +212,7 @@ async function main() {
         return;
     }
 
-    const password = await resolvePassword(options);
+    const password = await resolvePassword(options, stored?.password || '');
     if (!password) {
         console.error('未提供密码');
         process.exitCode = 2;
@@ -204,7 +224,7 @@ async function main() {
         port: options.port ? Number(options.port) : 22,
         username,
         password,
-        firmwareId: options.firmware || 'tienkung_dex',
+        firmwareId,
     };
 
     if (command === 'install') {

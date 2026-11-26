@@ -36,21 +36,24 @@ CAMERAS = {
 }
 
 COMPRESSED_TOPICS = {key: f'{topic}/compressed' for key, topic in CAMERAS.items()}
+CAMERA_TYPES = {key: 'color' for key in CAMERAS}
 
 DEFAULT_FPS = 10
 MAX_WIDTH = 640
 JPEG_QUALITY = 70
 
 
-def camera_list():
+def camera_list(cameras=None, types=None):
+    cameras = cameras or CAMERAS
+    types = types or CAMERA_TYPES
     return [
         {
             'id': key,
             'topic': topic,
-            'compressedTopic': COMPRESSED_TOPICS[key],
-            'type': 'color',
+            'compressedTopic': f'{topic}/compressed' if types.get(key, 'color') == 'color' else None,
+            'type': types.get(key, 'color'),
         }
-        for key, topic in CAMERAS.items()
+        for key, topic in cameras.items()
     ]
 
 
@@ -81,12 +84,19 @@ def _jpeg_size(data):
 
 
 class CameraManager:
-    """多客户端共享的按需相机订阅。"""
+    """多客户端共享的按需相机订阅；cameras/types 可由机型后端覆盖。"""
 
-    def __init__(self, node, logger=print):
+    def __init__(self, node, logger=print, cameras=None, camera_types=None):
         self.node = node
         self.log = logger
+        self._cameras = dict(cameras or CAMERAS)
+        self._types = dict(camera_types or CAMERA_TYPES)
+        self._compressed = {
+            key: (f'{topic}/compressed' if self._types.get(key, 'color') == 'color' else None)
+            for key, topic in self._cameras.items()
+        }
         self._lock = threading.Lock()
+        self._create_lock = threading.Lock()  # 序列化订阅创建，避免并发重复建 sub
         self._entries = {}        # camera_id -> {sub, transport, topic, viewers, lastFrameAt}
         self._cv2 = None
         self._qos = None
@@ -107,14 +117,14 @@ class CameraManager:
         """相机清单 + 运行期状态（供 welcome / camera_list 下发）。"""
         now = time.monotonic()
         cameras = []
-        for key, topic in CAMERAS.items():
+        for key, topic in self._cameras.items():
             entry = self._entries.get(key)
             last = entry.get('lastFrameAt') if entry else None
             cameras.append({
                 'id': key,
                 'topic': topic,
-                'compressedTopic': COMPRESSED_TOPICS[key],
-                'type': 'color',
+                'compressedTopic': self._compressed.get(key),
+                'type': self._types.get(key, 'color'),
                 'subscribed': entry is not None,
                 'transport': entry.get('transport') if entry else None,
                 'lastFrameAgeMs': None if not last else int((now - last) * 1000),
@@ -124,7 +134,7 @@ class CameraManager:
     def info(self, camera_id):
         entry = self._entries.get(camera_id)
         if entry is None:
-            return {'topic': CAMERAS.get(camera_id), 'transport': None}
+            return {'topic': self._cameras.get(camera_id), 'transport': None}
         return {'topic': entry.get('topic'), 'transport': entry.get('transport')}
 
     def _callback_group(self):
@@ -161,9 +171,9 @@ class CameraManager:
     # ---------- 订阅管理 ----------
 
     def _create_subscription(self, camera_id):
-        """优先 compressed，缺发布端时回退 raw。"""
-        compressed_topic = COMPRESSED_TOPICS[camera_id]
-        if self._has_publisher(compressed_topic):
+        """彩色流优先 compressed，深度流只用 raw。"""
+        compressed_topic = self._compressed.get(camera_id)
+        if compressed_topic and self._has_publisher(compressed_topic):
             from sensor_msgs.msg import CompressedImage
             sub = self.node.create_subscription(
                 CompressedImage, compressed_topic,
@@ -172,7 +182,7 @@ class CameraManager:
             return sub, 'compressed', compressed_topic
 
         from sensor_msgs.msg import Image
-        raw_topic = CAMERAS[camera_id]
+        raw_topic = self._cameras[camera_id]
         sub = self.node.create_subscription(
             Image, raw_topic,
             (lambda msg, cid=camera_id: self._on_image(cid, msg)),
@@ -183,21 +193,21 @@ class CameraManager:
         """订阅相机；callback(jpeg_bytes, width, height, stamp_sec, jpeg_size)。"""
         if not self.available:
             return False, 'cv2 未安装'
-        if camera_id not in CAMERAS:
+        if camera_id not in self._cameras:
             return False, f'未知相机 {camera_id}'
 
-        with self._lock:
-            entry = self._entries.get(camera_id)
-        if entry is None:
-            # _create_subscription 内部会等图发现（最长 0.6s）。必须在锁外做：
-            # 持锁等待会阻塞相机回调线程，进而拖住同一执行器里的关节定时器。
-            try:
-                sub, transport, topic = self._create_subscription(camera_id)
-            except Exception as exc:
-                return False, f'订阅失败：{exc}'
+        # 订阅创建必须串行：并发创建后再从 WebSocket 线程 destroy 掉多余 sub
+        # 会触发 "cannot use Destroyable because destruction was requested"，
+        # 直接杀死 ROS 执行器（关节/相机回调全停）。
+        with self._create_lock:
             with self._lock:
                 entry = self._entries.get(camera_id)
-                if entry is None:
+            if entry is None:
+                try:
+                    sub, transport, topic = self._create_subscription(camera_id)
+                except Exception as exc:
+                    return False, f'订阅失败：{exc}'
+                with self._lock:
                     entry = {
                         'sub': sub,
                         'transport': transport,
@@ -207,12 +217,6 @@ class CameraManager:
                     }
                     self._entries[camera_id] = entry
                     self.log(f'[camera] 订阅 {topic}（{transport}）')
-                else:
-                    # 并发请求抢先建好了：丢弃自己这份，避免同一话题重复订阅
-                    try:
-                        self.node.destroy_subscription(sub)
-                    except Exception:
-                        pass
 
         with self._lock:
             current = self._entries.get(camera_id)
@@ -226,18 +230,16 @@ class CameraManager:
         return True, ''
 
     def unsubscribe(self, camera_id, token):
+        # 只摘掉观看者，**不在 WebSocket 线程销毁 rclpy subscription**。
+        # 底层订阅保留并复用：相机最多 6 路，常驻成本可接受；销毁统一留到
+        # shutdown()（进程退出）执行，避免与执行器中的回调并发触发 use-after-free。
         with self._lock:
             entry = self._entries.get(camera_id)
             if entry is None:
                 return
-            entry['viewers'].pop(token, None)
-            if not entry['viewers']:
-                try:
-                    self.node.destroy_subscription(entry['sub'])
-                except Exception:
-                    pass
-                self._entries.pop(camera_id, None)
-                self.log(f'[camera] 取消订阅 {camera_id}')
+            if token in entry['viewers']:
+                entry['viewers'].pop(token, None)
+                self.log(f'[camera] 取消预览 {camera_id}（保留底层订阅）')
 
     def unsubscribe_token(self, token):
         for camera_id in list(self._entries):
@@ -389,6 +391,14 @@ class CameraManager:
                 import numpy as np
                 img = np.frombuffer(msg.data, dtype=np.uint8).reshape(height, width, 4)
                 img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+            elif encoding in ('16UC1', 'mono16', 'MONO16'):
+                # Orbbec 深度（单位 mm）。按参考实现的 depth_clip_mm=4000 映射到 8bit
+                # 灰度，仅用于网页预览；不参与任何测量或控制。
+                import numpy as np
+                depth = np.frombuffer(msg.data, dtype=np.uint16).reshape(height, width)
+                depth = np.clip(depth, 0, 4000).astype(np.float32) / 4000.0
+                gray = (depth * 255.0).astype(np.uint8)
+                img = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
             else:
                 return None
             return self._resize(cv2, img)

@@ -974,4 +974,88 @@ export class AnimationStore {
         this.history.future = [];
         this.emit('projectLoaded');
     }
+
+    /** 导出单个动作：文件自带机型信息与被引用的媒体/输入映射，可独立导入。 */
+    serializeClip(clipId = this.project.activeClipId) {
+        const clip = this.project.clips.find((item) => item.id === clipId);
+        if (!clip) throw new Error('Animation clip not found');
+        const mediaIds = new Set(clip.tracks
+            .filter((track) => track.type === 'media' && track.assetId)
+            .map((track) => track.assetId));
+        const trackIds = new Set(clip.tracks.map((track) => track.id));
+        return JSON.stringify({
+            schemaVersion: SCHEMA_VERSION,
+            format: 'robotanim-clip',
+            robot: clone(this.project.robot),
+            settings: clone(this.project.settings || {}),
+            mediaAssets: clone(this.project.mediaAssets || []).filter((asset) => mediaIds.has(asset.id)),
+            poseAssets: clone(this.project.poseAssets || []),
+            inputMappings: clone(this.project.inputMappings || [])
+                .filter((mapping) => trackIds.has(mapping.trackId)),
+            clip: clone(clip)
+        }, null, 2);
+    }
+
+    /** 导入单动作 JSON：合并到当前工程，ID 冲突时自动重命名。 */
+    importClip(serialized) {
+        const data = typeof serialized === 'string' ? JSON.parse(serialized) : clone(serialized);
+        if (data?.format !== 'robotanim-clip' || !data.clip) {
+            throw new Error('Unsupported animation clip file');
+        }
+        const wrapper = {
+            schemaVersion: data.schemaVersion || SCHEMA_VERSION,
+            robot: data.robot || this.project.robot,
+            settings: data.settings || this.project.settings,
+            mediaAssets: data.mediaAssets || [],
+            poseAssets: data.poseAssets || [],
+            inputMappings: data.inputMappings || [],
+            clips: [data.clip],
+            activeClipId: data.clip.id
+        };
+        const normalizer = new AnimationStore({ defaultClipName: this.defaultClipName });
+        normalizer.load(JSON.stringify(wrapper));
+        const imported = normalizer.project;
+        const clip = imported.clips[0];
+        const trackIdMap = {};
+
+        return this.mutate('Import animation clip', 'clipImported', () => {
+            const usedClipIds = new Set(this.project.clips.map((item) => item.id));
+            if (usedClipIds.has(clip.id)) clip.id = createId('clip');
+            const usedTrackIds = new Set(this.project.clips.flatMap((item) => item.tracks.map((track) => track.id)));
+            clip.tracks.forEach((track) => {
+                if (!usedTrackIds.has(track.id)) return;
+                const oldId = track.id;
+                track.id = createId('track');
+                trackIdMap[oldId] = track.id;
+            });
+            clip.markers.forEach((marker) => {
+                if (marker.trackId && trackIdMap[marker.trackId]) marker.trackId = trackIdMap[marker.trackId];
+            });
+            const usedMediaIds = new Set((this.project.mediaAssets || []).map((asset) => asset.id));
+            imported.mediaAssets.forEach((asset) => {
+                if (usedMediaIds.has(asset.id)) {
+                    const oldId = asset.id;
+                    asset.id = createId('media');
+                    clip.tracks.forEach((track) => {
+                        if (track.type === 'media' && track.assetId === oldId) track.assetId = asset.id;
+                    });
+                }
+                this.project.mediaAssets.push(asset);
+            });
+            const usedPoseIds = new Set((this.project.poseAssets || []).map((pose) => pose.id));
+            imported.poseAssets.forEach((pose) => {
+                if (usedPoseIds.has(pose.id)) pose.id = createId('pose');
+                this.project.poseAssets.push(pose);
+            });
+            imported.inputMappings.forEach((mapping) => {
+                this.project.inputMappings.push({
+                    ...mapping,
+                    trackId: trackIdMap[mapping.trackId] || mapping.trackId
+                });
+            });
+            this.project.clips.push(clip);
+            this.project.activeClipId = clip.id;
+            return clip;
+        }, { clip });
+    }
 }

@@ -113,8 +113,11 @@ export class AnimationWorkspace {
                 <div class="animation-popover-wrap">
                     <button type="button" class="animation-icon-button" data-menu-toggle="file" title="Project file" data-i18n-title="animationProjectFile">☰</button>
                     <div class="animation-popover animation-popover-right" data-menu="file" hidden>
-                        <button type="button" data-action="import"><span>⇧</span> <i data-i18n="animationImportJson">Import JSON</i></button>
-                        <button type="button" data-action="export"><span>⇩</span> <i data-i18n="animationExportJson">Export JSON</i></button>
+                        <button type="button" data-action="import-clip"><span>⇧</span> <i data-i18n="animationImportClipJson">导入动作 JSON</i></button>
+                        <button type="button" data-action="export-clip"><span>⇩</span> <i data-i18n="animationExportClipJson">导出当前动作 JSON</i></button>
+                        <hr class="animation-popover-separator">
+                        <button type="button" data-action="import"><span>⇧</span> <i data-i18n="animationImportProjectJson">导入整工程 JSON</i></button>
+                        <button type="button" data-action="export"><span>⇩</span> <i data-i18n="animationExportProjectJson">导出整工程 JSON</i></button>
                     </div>
                 </div>
                 <button type="button" class="animation-icon-button" data-action="close" title="Close" data-i18n-title="animationClose">×</button>
@@ -332,7 +335,9 @@ export class AnimationWorkspace {
         this.onAction('delete-pose', () => this.deleteSavedPose());
         this.onAction('fit-time', () => this.fitTime());
         this.onAction('fit-value', () => this.graph.fitValues());
-        this.onAction('export', () => this.exportAnimation());
+        this.onAction('export-clip', () => this.exportAnimation());
+        this.onAction('export', () => this.exportProject());
+        this.onAction('import-clip', () => this.fileInput.click());
         this.onAction('import', () => this.fileInput.click());
         this.onAction('input-map', () => this.openInputMappings());
         this.onAction('guide', () => {
@@ -863,8 +868,42 @@ export class AnimationWorkspace {
         return `robot-viewer-animation:${this.modelName}`;
     }
 
+    // 每个动作一个独立 localStorage 条目；index 只存工程元信息与动作 ID 列表。
+    animationIndexKey() {
+        return `${this.storageKey()}:index`;
+    }
+
+    clipStorageKey(clipId) {
+        return `${this.storageKey()}:clip:${clipId}`;
+    }
+
     restoreAutosave() {
         try {
+            const indexRaw = localStorage.getItem(this.animationIndexKey());
+            if (indexRaw) {
+                const index = JSON.parse(indexRaw);
+                const clips = (index.clipIds || [])
+                    .map((id) => {
+                        const raw = localStorage.getItem(this.clipStorageKey(id));
+                        return raw ? JSON.parse(raw) : null;
+                    })
+                    .filter(Boolean);
+                if (clips.length) {
+                    this.store.load(JSON.stringify({
+                        schemaVersion: index.schemaVersion || 2,
+                        robot: index.robot || { name: this.modelName, jointNames: [] },
+                        settings: index.settings || { snapToFrames: true },
+                        mediaAssets: index.mediaAssets || [],
+                        poseAssets: index.poseAssets || [],
+                        inputMappings: index.inputMappings || [],
+                        clips,
+                        activeClipId: index.activeClipId
+                    }));
+                    this.reconcileModelTracks();
+                    return;
+                }
+            }
+            // 兼容旧版：整工程单 key 自动保存。
             const saved = localStorage.getItem(this.storageKey());
             if (saved) {
                 this.store.load(saved);
@@ -907,7 +946,30 @@ export class AnimationWorkspace {
         clearTimeout(this.autosaveTimer);
         this.autosaveTimer = setTimeout(() => {
             try {
-                localStorage.setItem(this.storageKey(), this.store.serialize());
+                const project = this.store.project;
+                const clipIds = project.clips.map((clip) => clip.id);
+                let previousIds = [];
+                try {
+                    previousIds = JSON.parse(localStorage.getItem(this.animationIndexKey()) || '{}').clipIds || [];
+                } catch {
+                    previousIds = [];
+                }
+                localStorage.setItem(this.animationIndexKey(), JSON.stringify({
+                    schemaVersion: project.schemaVersion,
+                    robot: project.robot,
+                    settings: project.settings,
+                    mediaAssets: project.mediaAssets,
+                    poseAssets: project.poseAssets,
+                    inputMappings: project.inputMappings,
+                    activeClipId: project.activeClipId,
+                    clipIds
+                }));
+                project.clips.forEach((clip) => {
+                    localStorage.setItem(this.clipStorageKey(clip.id), JSON.stringify(clip));
+                });
+                previousIds.filter((id) => !clipIds.includes(id))
+                    .forEach((id) => localStorage.removeItem(this.clipStorageKey(id)));
+                localStorage.removeItem(this.storageKey());
                 this.saveStatus.textContent = window.i18n?.t('saved') || 'Saved';
             } catch (error) {
                 this.saveStatus.textContent = this.translate('animationSaveFailed');
@@ -1139,7 +1201,7 @@ export class AnimationWorkspace {
     handleStoreEvent(event) {
         this.scheduleAutosave();
         if (event.type === 'clipCreated') this.guideVisible = true;
-        if (['activeClipChanged', 'clipCreated', 'clipDeleted', 'historyRestored', 'projectLoaded'].includes(event.type)) {
+        if (['activeClipChanged', 'clipCreated', 'clipDeleted', 'clipImported', 'historyRestored', 'projectLoaded'].includes(event.type)) {
             this.selection.clear();
             this.playback.pause();
             this.playback.seek(Math.min(this.playback.currentTimeMs, this.store.activeClip.durationMs));
@@ -1606,15 +1668,33 @@ export class AnimationWorkspace {
         if (handled) event.preventDefault();
     }
 
-    exportAnimation() {
-        const blob = new Blob([this.store.serialize()], { type: 'application/json' });
+    downloadJson(text, fileName) {
+        const blob = new Blob([text], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
-        const safeName = this.modelName.replace(/\.[^.]+$/, '').replace(/[^a-z0-9_-]+/gi, '-');
         anchor.href = url;
-        anchor.download = `${safeName || 'robot'}.robotanim.json`;
+        anchor.download = fileName;
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
+    safeFileStem(name, fallback = 'animation') {
+        return String(name || '').replace(/\.[^.]+$/, '').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || fallback;
+    }
+
+    /** 默认导出当前动作：一个动作一个 JSON 文件。 */
+    exportAnimation() {
+        const clip = this.store.activeClip;
+        if (!clip) return;
+        const prefix = this.safeFileStem(this.modelName, 'robot');
+        const stem = this.safeFileStem(clip.name, 'animation');
+        this.downloadJson(this.store.serializeClip(clip.id), `${prefix}-${stem}.robotclip.json`);
+    }
+
+    /** 兼容旧流程：导出包含全部动作的整工程文件。 */
+    exportProject() {
+        const prefix = this.safeFileStem(this.modelName, 'robot');
+        this.downloadJson(this.store.serialize(), `${prefix}.robotanim.json`);
     }
 
     fileToDataUrl(file) {
@@ -1691,7 +1771,15 @@ export class AnimationWorkspace {
             this.stopRecording();
             this.playback.pause();
             this.suspendAutosave = true;
-            this.store.load(await file.text());
+            const text = await file.text();
+            let singleClip = false;
+            try {
+                singleClip = JSON.parse(text)?.format === 'robotanim-clip';
+            } catch {
+                // 交给 store.load 抛出更明确的错误
+            }
+            if (singleClip) this.store.importClip(text);
+            else this.store.load(text);
             this.reconcileModelTracks();
             this.selection.clear();
             this.playback.seek(this.store.activeClip.playRange.startMs);

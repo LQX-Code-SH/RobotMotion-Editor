@@ -49,3 +49,6 @@ __pycache__/
 Release/
 
 dist-manager/
+
+# 本地 SSH 凭据（明文密码），禁止提交
+bridge/deploy/hosts.local.json

@@ -4,6 +4,8 @@
     /usr/bin/systemctl restart orbbec_head.service, \
     /usr/bin/systemctl start orbbec_waist.service, \
     /usr/bin/systemctl restart orbbec_waist.service, \
+    /usr/bin/systemctl start orbbec_back.service, \
+    /usr/bin/systemctl restart orbbec_back.service, \
     /usr/bin/systemctl start realsense_wrist_left.service, \
     /usr/bin/systemctl restart realsense_wrist_left.service, \
     /usr/bin/systemctl start realsense_wrist_right.service, \

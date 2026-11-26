@@ -58,6 +58,14 @@ export const HOME_HAND_VALUES = Object.freeze({
             0.002667, 0.001333, 0.002667, 0.001333, 0, 0.088571, 0
         ])
     }),
+    // TienKung Pro 6 通道 Inspire（pro-6-norm）：2026-11-26 真机遥测实采。
+    // 口径为网页归一化（0=张开、1=握紧），顺序 1..6 = 小指/无名指/中指/食指/拇指弯曲/拇指旋转。
+    byType: Object.freeze({
+        'pro-6-norm': Object.freeze({
+            left: Object.freeze([1, 0.987, 1, 1, 0.9, 0.015]),
+            right: Object.freeze([1, 0.999, 0.998, 0.996, 0.902, 0.016])
+        })
+    }),
     byVendor: Object.freeze({
         inspire: Object.freeze({
             left: Object.freeze([
@@ -102,6 +110,33 @@ export const HOME_JOINT_VALUES = Object.freeze({
     waist_yaw_joint: -0.000264
 });
 
+/**
+ * 机型专属关节零点：TienKung Pro 2026-11-26 从桥接遥测实采的 18 个上肢关节。
+ * 未重置过零点时用它取代通用（Dex）采集值；面板「重置零点」仍以 localStorage 为准。
+ */
+export const HOME_JOINT_VALUES_BY_MODEL = Object.freeze({
+    'walker-tienkung-pro': Object.freeze({
+        head_roll_joint: -0.0021,
+        head_pitch_joint: 0.006579,
+        head_yaw_joint: -0.002797,
+        shoulder_pitch_l_joint: -0.000024,
+        shoulder_roll_l_joint: 0.175018,
+        shoulder_yaw_l_joint: 0.000048,
+        elbow_pitch_l_joint: -0.296825,
+        elbow_yaw_l_joint: -0.000024,
+        wrist_pitch_l_joint: 0.002628,
+        wrist_roll_l_joint: -0.002568,
+        shoulder_pitch_r_joint: 0.000048,
+        shoulder_roll_r_joint: -0.176648,
+        shoulder_yaw_r_joint: 0,
+        elbow_pitch_r_joint: -0.293398,
+        elbow_yaw_r_joint: 0,
+        wrist_pitch_r_joint: 0.007935,
+        wrist_roll_r_joint: 0.002387,
+        body_yaw_joint: -0.001414
+    })
+});
+
 /** 遥测超过该时长视为过期：没有真机当前位置就无法做平滑插值。 */
 export const TELEMETRY_MAX_AGE_MS = 1500;
 
@@ -120,6 +155,8 @@ export const HAND_MOTION_EPSILON = 0.02;
 const LEG_PATTERN = /(^|_)(hip|knee|ankle)_/;
 const HAND_PATTERN = /(thumb|index|middle|ring|pinky)/;
 const HEAD_PATTERN = /(^|_)head_/;
+// TienKung Pro 的腰部只有 body_yaw_joint，按通用规则会落进 other/unknown。
+const WAIST_PATTERN = /(^|_)body_(yaw|pitch|roll)_/;
 
 /** 关节所属组：优先用设备档案的 group，缺失时按 URDF 关节名推断。 */
 export function inferJointGroup(name, joint = null) {
@@ -128,6 +165,7 @@ export function inferJointGroup(name, joint = null) {
     if (LEG_PATTERN.test(name)) return 'leg';
     if (HAND_PATTERN.test(name)) return HAND_JOINT_GROUP;
     if (HEAD_PATTERN.test(name)) return 'head';
+    if (WAIST_PATTERN.test(name)) return 'waist';
     return null;
 }
 
@@ -382,7 +420,8 @@ export function planHandMove({ hands, ranges, startBySide, home = false, homeVal
     let total = 0;
     // 未提供记录值时，按真机手型取内置零点（inspire 实采 / brainco 全张开）
     const defaultHome = !homeValues
-        ? (HOME_HAND_VALUES.byVendor?.[hands?.vendor]
+        ? (HOME_HAND_VALUES.byType?.[hands?.type]
+            || HOME_HAND_VALUES.byVendor?.[hands?.vendor]
             || (hands?.vendor === HOME_HAND_VALUES.vendor ? HOME_HAND_VALUES.sides : null))
         : null;
 

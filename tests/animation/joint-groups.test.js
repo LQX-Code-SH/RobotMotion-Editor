@@ -9,6 +9,8 @@ test('classifyJointPart splits joints by body part and side', () => {
         neck_pitch_joint: 'head',
         waist_pitch_joint: 'waist',
         torso_waist_joint: 'waist',
+        body_yaw_joint: 'waist',
+        body_roll_joint: 'waist',
         // 左右臂：前缀式（Walker）与后缀式（TienKung Dex）
         L_shoulder_pitch_joint: 'leftArm',
         R_elbow_yaw_joint: 'rightArm',

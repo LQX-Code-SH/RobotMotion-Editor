@@ -515,6 +515,13 @@
     text-align: center;
 }
 
+.animation-popover-separator {
+    height: 1px;
+    margin: 4px 6px;
+    border: 0;
+    background: var(--border-color, rgba(255, 255, 255, 0.12));
+}
+
 .animation-popover button b {
     margin-left: auto;
 }

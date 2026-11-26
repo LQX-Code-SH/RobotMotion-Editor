@@ -38,8 +38,8 @@
     {
       "id": "tienkung_pro",
       "label": "天工 Pro（tienkung_pro）",
-      "description": "预留型号：当前 Release 只提供 tienkung_dex 安装包",
-      "supported": false,
+      "description": "ROS 2 桥接 + 灵巧手 + 6 路相机推流；Release 中提供 robot-editor_*.deb",
+      "supported": true,
       "package": "robot-editor_*_arm64.deb",
       "service": "robot-editor",
       "model": "walker-tienkung-pro",
@@ -50,9 +50,8 @@
         "beacon": 45678
       },
       "config": {
-        "BRIDGE_HAND": "none"
-      },
-      "reason": "当前 Release 仅提供 tienkung_dex 安装包，tienkung_pro 尚未打包"
+        "BRIDGE_HAND": "inspire"
+      }
     },
     {
       "id": "walker_c1",
