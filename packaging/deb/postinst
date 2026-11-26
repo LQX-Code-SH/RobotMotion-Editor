@@ -6,8 +6,31 @@ SITE=/etc/nginx/sites-available/robot-editor.conf
 WEB_ROOT=/var/www/robot-editor
 CONF=/etc/robot-editor/bridge.conf
 UNIT=/usr/lib/systemd/system/robot-editor.service
+MODEL_FILE=/etc/robot-editor/model
+INDEX_FILE=/usr/share/robot-editor/firmwares/index.tsv
 
 systemctl daemon-reload >/dev/null 2>&1 || true
+
+# ---- 机型指针迁移（仅一次，不改写 conffile）----
+# 旧安装只有 bridge.conf 里的 BRIDGE_MODEL；按 index.tsv 反查 firmware id 建指针。
+if [ ! -f "$MODEL_FILE" ] && [ -f "$INDEX_FILE" ] && [ -f "$CONF" ]; then
+    legacy_model=$(sed -n 's/^BRIDGE_MODEL=//p' "$CONF" | head -1)
+    firmware_id=$(awk -F '\t' -v m="$legacy_model" '$2 == m { print $1; exit }' "$INDEX_FILE")
+    if [ -z "$firmware_id" ]; then
+        # 全新安装：index.tsv 第一行是默认机型（生成器按 Dex 优先排序）
+        firmware_id=$(awk -F '\t' 'NR == 1 { print $1; exit }' "$INDEX_FILE")
+        legacy_model=默认
+    fi
+    case "$firmware_id" in
+        ''|*[!A-Za-z0-9_-]*)
+            echo "robot-editor: 警告：无法设置机型指针，请执行 sudo robot-editor set-model <机型ID>" >&2
+            ;;
+        *)
+            printf '%s\n' "$firmware_id" > "$MODEL_FILE"
+            echo "robot-editor: 已设置机型指针：$firmware_id（$legacy_model）"
+            ;;
+    esac
+fi
 
 # ---- 前端站点 ----
 if [ -f "$SITE" ]; then

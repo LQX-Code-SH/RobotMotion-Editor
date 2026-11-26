@@ -48,8 +48,16 @@ install -m 644 "$ROOT"/bridge/dex/README.md "$STAGE/opt/robot-editor/dex/README.
 
 # ---- 配置 / 命令 / 服务 ----
 install -d -m 755 "$STAGE/etc/robot-editor" "$STAGE/etc/sudoers.d" "$STAGE/usr/bin" \
-    "$STAGE/usr/lib/systemd/system" "$STAGE/usr/share/doc/robot-editor"
+    "$STAGE/usr/lib/systemd/system" "$STAGE/usr/share/doc/robot-editor" \
+    "$STAGE/usr/share/robot-editor/firmwares"
+# 按机型生成包内默认配置（非 conffile，可随升级更新）
+python3 "$ROOT/scripts/generate-bridge-defaults.py" \
+    "$ROOT/bridge/deploy/manifest.json" "$STAGE/usr/share/robot-editor/firmwares"
+find "$STAGE/usr/share/robot-editor/firmwares" -type d -exec chmod 755 {} +
+find "$STAGE/usr/share/robot-editor/firmwares" -type f -exec chmod 644 {} +
 install -m 644 "$ROOT/packaging/robot-editor.conf" "$STAGE/etc/robot-editor/bridge.conf"
+# 纯覆盖模板：供 robot-editor config reset 使用，非 conffile
+install -m 644 "$ROOT/packaging/robot-editor.conf" "$STAGE/usr/share/robot-editor/bridge.conf.template"
 install -m 755 "$ROOT/packaging/robot-editor" "$STAGE/usr/bin/robot-editor"
 install -m 644 "$ROOT/packaging/USAGE.md" "$STAGE/usr/share/doc/robot-editor/USAGE.md"
 sed "s|@RUN_USER@|${RUN_USER}|g" "$ROOT/packaging/deb/robot-editor-camera.sudoers" \

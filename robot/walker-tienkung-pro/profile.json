@@ -394,7 +394,17 @@
       "id": "tienkung_pro",
       "label": "天工 Pro",
       "supported": true,
-      "hand": "inspire"
+      "hand": "inspire",
+      "defaults": {
+        "ROS_SETUP": "/opt/ros/humble/setup.bash",
+        "BRIDGE_HAND": "inspire",
+        "BRIDGE_SPD": 0.5,
+        "BRIDGE_CUR": 5.0,
+        "BRIDGE_MAX_SPEED": 3.0,
+        "BRIDGE_HAND_PROBE_TIMEOUT": 45,
+        "BRIDGE_RELEASE_AFTER": 5,
+        "BRIDGE_EXTRA": "--trace"
+      }
     },
     "backend": "tienkung_pro",
     "displayName": "Walker TienKung Pro",

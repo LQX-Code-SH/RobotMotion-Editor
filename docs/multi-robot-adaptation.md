@@ -432,6 +432,16 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 `models/tienkung_pro/joint_map.py` 的 `elbow_yaw_l/r_joint` ↔ SDK id 15 映射仍标注"属推断，需真机微动核对"；
 关节限位来自 ubt_sim，需与真机实测行程比对。其余 topic/消息字段已完成真机核对（见 pro_robot.py 头部）。
 
+### 6.1 Pro 机型部署待办（2026-11-26，dex 真机已验证）
+
+当前 dex 已落地“机型指针 + 包内机型默认 + 现场 conffile 覆盖”，以下事项留到 Pro 真机核对：
+
+- [ ] 核对 `ROS_SETUP`：当前 `robot/walker-tienkung-pro/profile.json` 的 `bridge.deploy.defaults` 只写 `/opt/ros/humble/setup.bash`；确认是否还需追加 `~/xos/setup.bash` 或其它工作空间。确认后更新 profile 并重新生成 manifest/deb。
+- [ ] 用新包在 Pro 上验证安装迁移：`/etc/robot-editor/model` 应为 `tienkung_pro`，`robot-editor effective` 应显示 `walker-tienkung-pro` / `BRIDGE_HAND=inspire` / `BRIDGE_SPD=0.5` / `BRIDGE_CUR=5.0`。
+- [ ] 验证 `sudo robot-editor set-model tienkung_dex|tienkung_pro` 双向切换：重启后机型、手型与默认参数正确，现场 override 不丢失。
+- [ ] 验证 `sudo robot-editor config unpin <KEY>` 与 `config reset`：备份文件正常生成，指定项恢复跟随机型默认，不误伤其它现场调参。
+- [ ] 管理器 GUI 端口路径：确认重装不会把 GUI 默认端口写回并覆盖 Pro 现场端口；若需要，改为先从远端读取当前生效端口。
+
 ## 7. 参考路径
 
 | 用途 | 路径 |

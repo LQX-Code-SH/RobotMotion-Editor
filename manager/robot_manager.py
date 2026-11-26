@@ -681,15 +681,13 @@ class InstallerApp(tk.Tk if tk else object):
         return ports
 
     def _config_updates(self, firmware, ports):
-        updates = {
-            "BRIDGE_MODEL": firmware["model"],
+        # 机型/手型/速度等由包内按机型默认配置提供；这里只写 GUI 中的端口。
+        return {
             "WS_PORT": ports["control"],
             "STATUS_PORT": ports["status"],
             "CAMERA_PORT": ports["camera"],
             "BEACON_PORT": ports["beacon"],
         }
-        updates.update(firmware.get("config") or {})
-        return updates
 
     # ---------- 本地操作 ----------
     def _clear_log(self):
@@ -829,8 +827,8 @@ class InstallerApp(tk.Tk if tk else object):
 
         self.log("system", "▶ apt 安装")
         apt = (
-            "env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "
-            "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "
+            "env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades "
+            "-o Dpkg::Options::=--force-confold "
             f"{shlex.quote(remote_deb)}"
         )
         code, out = installer.run(apt, sudo=True, timeout=900)
@@ -854,6 +852,9 @@ class InstallerApp(tk.Tk if tk else object):
 
         installed = installer.installed_version(service)
         self.log("system", f"✓ apt 安装  {service} {installed or ''}".rstrip())
+
+        installer.run_checked(f"robot-editor set-model {shlex.quote(firmware['id'])}", sudo=True, timeout=60)
+        self.log("system", f"✓ 机型指针  {firmware['id']}（{firmware['model']}）")
 
         installer.apply_config(self.config_path, self._config_updates(firmware, ports))
         self.log("system",

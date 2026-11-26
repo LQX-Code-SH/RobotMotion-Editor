@@ -97,6 +97,17 @@ const firmwares = profiles.map((profile) => {
         },
         config: { BRIDGE_HAND: deploy.hand || 'none' },
     };
+    const requiredDefaults = [
+        'ROS_SETUP', 'BRIDGE_HAND', 'BRIDGE_SPD', 'BRIDGE_CUR',
+        'BRIDGE_MAX_SPEED', 'BRIDGE_HAND_PROBE_TIMEOUT',
+        'BRIDGE_RELEASE_AFTER', 'BRIDGE_EXTRA',
+    ];
+    const modelDefaults = { ...(deploy.defaults || {}), BRIDGE_HAND: deploy.hand || 'none' };
+    const missing = requiredDefaults.filter((key) => modelDefaults[key] === undefined);
+    if (missing.length) {
+        throw new Error(`${profile.model} 的 bridge.deploy.defaults 缺少：${missing.join(', ')}`);
+    }
+    firmware.defaults = modelDefaults;
     if (!supported && deploy.reason) firmware.reason = deploy.reason;
     return firmware;
 });

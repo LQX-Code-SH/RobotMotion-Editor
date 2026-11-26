@@ -24,12 +24,20 @@ sudo apt install ./robot-editor_<version>_<arch>.deb
 ## 桥接：配置与启动
 
 ```bash
-sudo robot-editor config nano        # 编辑 ROS_SETUP / 端口 / 手型 / spd / cur
+sudo robot-editor config nano        # 编辑现场覆盖配置（只写要覆盖的键）
+robot-editor effective               # 查看生效配置：机型默认 + 现场覆盖
+sudo robot-editor config unpin BRIDGE_SPD BRIDGE_CUR  # 解除单项覆盖，恢复跟随默认
+sudo robot-editor config reset       # 备份并恢复纯覆盖模板
+sudo robot-editor set-model tienkung_dex  # 切换机型（tienkung_dex / tienkung_pro / ...）
 robot-editor check                   # 自检：配置/依赖/ROS 环境、端口
 robot-editor status                  # 桥接 + nginx 状态、端口、连接地址
 robot-editor logs -f                 # 实时日志（journald）
 sudo robot-editor restart            # 改完配置重启（桥接 + 前端）
 ```
+
+生效配置 = 包内机型默认 `/usr/share/robot-editor/firmwares/<机型ID>/bridge.default`
++ 现场覆盖 `/etc/robot-editor/bridge.conf`；当前机型由 `/etc/robot-editor/model` 指定。
+升级包会更新机型默认，但不会动现场覆盖；用 `config unpin` 或 `config reset` 可让指定项重新跟随默认。
 
 桥接与前端始终一起管理，命令等价于 `systemctl <动词> robot-editor nginx`：
 

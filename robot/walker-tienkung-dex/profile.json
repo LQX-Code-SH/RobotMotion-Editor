@@ -389,7 +389,17 @@
       "id": "tienkung_dex",
       "label": "天工 DEX",
       "supported": true,
-      "hand": "auto"
+      "hand": "auto",
+      "defaults": {
+        "ROS_SETUP": "/opt/ros/jazzy/setup.bash:/opt/humanoid/install/setup.bash:/home/nvidia/xos/setup.bash",
+        "BRIDGE_HAND": "auto",
+        "BRIDGE_SPD": 1.5,
+        "BRIDGE_CUR": 40,
+        "BRIDGE_MAX_SPEED": 3.0,
+        "BRIDGE_HAND_PROBE_TIMEOUT": 45,
+        "BRIDGE_RELEASE_AFTER": 5,
+        "BRIDGE_EXTRA": "--trace"
+      }
     },
     "capabilities": {
       "jointGroups": [

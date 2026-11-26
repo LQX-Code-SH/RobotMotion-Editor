@@ -388,7 +388,17 @@
       "label": "Walker C1",
       "supported": false,
       "reason": "当前 Release 仅提供 tienkung_dex 安装包，walker_c1 尚未打包",
-      "hand": "none"
+      "hand": "none",
+      "defaults": {
+        "ROS_SETUP": "/opt/ros/humble/setup.bash",
+        "BRIDGE_HAND": "none",
+        "BRIDGE_SPD": 0.5,
+        "BRIDGE_CUR": 5.0,
+        "BRIDGE_MAX_SPEED": 3.0,
+        "BRIDGE_HAND_PROBE_TIMEOUT": 45,
+        "BRIDGE_RELEASE_AFTER": 5,
+        "BRIDGE_EXTRA": "--trace"
+      }
     },
     "backend": "walker_c1",
     "displayName": "Walker C1",
