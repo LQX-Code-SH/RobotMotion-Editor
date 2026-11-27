@@ -42,6 +42,7 @@ DEFAULT_SPD = 0.3      # rad/s（驱动侧速度参数）
 DEFAULT_CUR = 10.0     # A
 WAIST_YAW_MIN_CUR = 40.0  # 腰部 yaw 负载大，SDK 实测 cur<40 到不了位
 STATE_FRESH_S = 0.5    # 状态缓存超过该时长视为未就绪，不用于初始化命令起点
+WARMUP_S = 0.8         # 使能后全量当前位姿预热时长，消耗驱动冷启动缓存
 
 MODE_POSITION = 0
 MODE_IMPEDANCE = 1
@@ -94,8 +95,10 @@ class DexRobot:
         self._traj_done = None
         self._events = []
         self._release_at = None     # 自动失能时刻（monotonic）；None = 不释放
-        self._warmup_done = False   # follow 预热是否已执行
-        self._warmup_pending = False  # follow 时状态未就绪，等状态到齐再补预热
+        self._warmup_done = False   # 预热是否已执行
+        self._warmup_pending = False  # 状态未就绪，等状态到齐再补预热
+        self._warmup_until = 0.0    # 使能预热 burst 截止时间；0 表示非 burst
+        self._warmup_targets = {}   # 使能预热期间发布的目标快照，用于判断是否仍未被用户覆盖
 
         self._pubs = {}
         self._msg_cls = {}
@@ -211,8 +214,9 @@ class DexRobot:
         with self._lock:
             self._state = readings
             self._last_state_at = time.monotonic()
-            if self._warmup_pending and self.mode == 'follow':
-                self._warmup_pending = not self._start_follow_warmup_locked()
+            if self._warmup_pending:
+                self._warmup_pending = not self._start_warmup_locked(
+                    hold=self.mode == 'follow')
 
     # ---------- 自动失能（释放双臂保持） ----------
 
@@ -237,6 +241,8 @@ class DexRobot:
         self.mode = 'idle'
         self._warmup_done = False
         self._warmup_pending = False
+        self._warmup_until = 0.0
+        self._warmup_targets = {}
         return True
 
     # ---------- 周期控制 ----------
@@ -255,6 +261,12 @@ class DexRobot:
                 })
                 self.log('[dex] 静置超时，自动失能：停止关节保持流')
                 return
+
+            if self._warmup_until and time.monotonic() >= self._warmup_until:
+                if self.mode == 'idle' and self._targets == self._warmup_targets:
+                    self._targets = {}
+                self._warmup_until = 0.0
+                self._warmup_targets = {}
 
             groups = {}
             dt = 1.0 / self.rate_hz
@@ -350,17 +362,18 @@ class DexRobot:
         if self.estop:
             return False, '急停激活中，无法使能'
         with self._lock:
-            # 从当前读数初始化命令值，避免使能瞬间跳变；
-            # 失能→使能时清掉旧目标，否则会朝上次的末帧目标再走一遍（臂自己动起来）。
             if not self.enabled:
+                # 失能→使能时清掉旧目标，否则会朝上次的末帧目标再走一遍（臂自己动起来）。
+                self.enabled = True
                 self._targets = {}
-            age = self.state_age()
-            fresh = age is not None and age <= STATE_FRESH_S
-            if not fresh and not self.enabled:
-                self.log('[dex] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
-            # 陈旧/缺失状态不能当起点：冷启动时它可能全是 0，会让首次下发抽一下。
-            self._command = ({name: state['position'] for name, state in self._state.items()}
-                             if fresh else {})
+                if not self._start_warmup_locked(hold=False):
+                    age = self.state_age()
+                    fresh = age is not None and age <= STATE_FRESH_S
+                    if not fresh:
+                        self.log('[dex] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
+                    self._command = ({name: state['position'] for name, state in self._state.items()}
+                                     if fresh else {})
+                    self._warmup_pending = True
             self.enabled = True
             self._release_at = None
         return True, ''
@@ -374,6 +387,8 @@ class DexRobot:
             self._release_at = None
             self._warmup_done = False
             self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
         return True, ''
 
     def set_mode(self, mode):
@@ -423,6 +438,8 @@ class DexRobot:
             self._targets.update(applied)
             self._warmup_done = True
             self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
             self._release_at = None
         result = {'accepted': True, 'applied': applied}
         if rejected:
@@ -463,6 +480,10 @@ class DexRobot:
                 'idx': 0,
             }
             self.mode = 'execute'
+            self._warmup_done = True
+            self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
             self._release_at = None
         return {
             'accepted': True,
@@ -489,6 +510,8 @@ class DexRobot:
             self._release_at = None
             self._warmup_done = False
             self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
             self.estop = True
             self.estop_reason = 'software'
         self._events.append({'level': 'warning', 'message': '软件急停：已停止下发'})
@@ -507,8 +530,12 @@ class DexRobot:
             snapshot[urdf] = state['position']
         return snapshot
 
-    def _start_follow_warmup_locked(self):
-        """用当前实测位姿播种全量目标，在用户操作前消耗机器人冷启动缓存。"""
+    def _start_warmup_locked(self, hold=False):
+        """用当前实测位姿播种全量目标，在用户操作前消耗驱动冷启动缓存。
+
+        hold=True（follow）：一直保持到用户目标到达；
+        hold=False（enable）：只发 WARMUP_S 秒后释放，避免连接就被长期接管。
+        """
         if (self._warmup_done or self._targets or self._trajectory
                 or not self.enabled or self.estop):
             return False
@@ -519,8 +546,18 @@ class DexRobot:
         self._command = dict(snapshot)
         self._warmup_done = True
         self._warmup_pending = False
-        self.log(f'[dex] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
+        if hold:
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
+            self.log(f'[dex] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
+        else:
+            self._warmup_until = time.monotonic() + WARMUP_S
+            self._warmup_targets = dict(snapshot)
+            self.log(f'[dex] 已按当前实测位姿预热 {len(snapshot)} 个关节（{WARMUP_S:g}s）')
         return True
+
+    def _start_follow_warmup_locked(self):
+        return self._start_warmup_locked(hold=True)
 
     def get_joint_states(self):
         with self._lock:

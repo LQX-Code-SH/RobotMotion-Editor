@@ -44,6 +44,7 @@ CONTROLLABLE_ID_TO_URDF = {
 DEFAULT_SPD = 0.2   # rad/s（厂商文档 8.6.2），真机需标定
 DEFAULT_CUR = 5.0   # A
 STATE_FRESH_S = 0.5  # 状态缓存超过该时长视为未就绪，不用于初始化命令起点
+WARMUP_S = 0.8       # 使能后全量当前位姿预热时长，消耗驱动冷启动缓存
 
 
 class ProRobot:
@@ -75,6 +76,8 @@ class ProRobot:
         self._release_at = None
         self._warmup_done = False
         self._warmup_pending = False
+        self._warmup_until = 0.0
+        self._warmup_targets = {}
 
         self._pubs = {}
         self._state_subs = []
@@ -172,8 +175,9 @@ class ProRobot:
         with self._lock:
             self._state.update(readings)
             self._last_state_at = time.monotonic()
-            if self._warmup_pending and self.mode == 'follow':
-                self._warmup_pending = not self._start_follow_warmup_locked()
+            if self._warmup_pending:
+                self._warmup_pending = not self._start_warmup_locked(
+                    hold=self.mode == 'follow')
 
     # ---------- 自动失能与轨迹 ----------
     def _schedule_release(self):
@@ -191,6 +195,8 @@ class ProRobot:
         self.mode = 'idle'
         self._warmup_done = False
         self._warmup_pending = False
+        self._warmup_until = 0.0
+        self._warmup_targets = {}
         return True
 
     def _advance_trajectory(self):
@@ -263,6 +269,12 @@ class ProRobot:
                 self.log('[pro] 静置超时，自动失能：停止关节保持流')
                 return
 
+            if self._warmup_until and time.monotonic() >= self._warmup_until:
+                if self.mode == 'idle' and self._targets == self._warmup_targets:
+                    self._targets.clear()
+                self._warmup_until = 0.0
+                self._warmup_targets = {}
+
             groups = {}
             dt = 1.0 / self.rate_hz
             max_delta = self.max_joint_speed * dt
@@ -309,11 +321,17 @@ class ProRobot:
                 return False, '急停激活中'
             if not self.enabled:
                 # 从当前实测位置起步，避免使能瞬间朝上次目标/零位跳变。
-                self._targets = {}
-                snapshot = self._fresh_state_snapshot()
-                if snapshot is None:
-                    self.log('[pro] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
-                self._command = dict(snapshot) if snapshot is not None else {}
+                self.enabled = True
+                self._targets.clear()
+                if not self._start_warmup_locked(hold=False):
+                    age = self.state_age()
+                    fresh = age is not None and math.isfinite(age) and age <= STATE_FRESH_S
+                    if not fresh:
+                        self.log('[pro] 警告：真机状态未就绪，命令起点留空（首帧以目标值起步，避免零位播种）')
+                    self._command = ({name: state['position']
+                                      for name, state in self._state.items()}
+                                     if fresh else {})
+                    self._warmup_pending = True
             self.enabled = True
             self._release_at = None
         return True, None
@@ -328,6 +346,8 @@ class ProRobot:
             self._release_at = None
             self._warmup_done = False
             self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
         return True
 
     def set_mode(self, mode):
@@ -362,6 +382,8 @@ class ProRobot:
             if accepted:
                 self._warmup_done = True
                 self._warmup_pending = False
+                self._warmup_until = 0.0
+                self._warmup_targets = {}
             self._release_at = None
         self._tick()
         return {'accepted': accepted}
@@ -395,6 +417,10 @@ class ProRobot:
             }
             self._traj_done = None
             self.mode = 'execute'
+            self._warmup_done = True
+            self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
             self._release_at = None
         self._tick()
         return {'accepted': True}
@@ -414,6 +440,8 @@ class ProRobot:
             self._release_at = None
             self._warmup_done = False
             self._warmup_pending = False
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
         self.log('[pro] 急停已触发')
 
     def _fresh_state_snapshot(self):
@@ -429,8 +457,8 @@ class ProRobot:
             snapshot[urdf] = state['position']
         return snapshot
 
-    def _start_follow_warmup_locked(self):
-        """用当前实测位姿播种全量目标，在用户操作前消耗机器人冷启动缓存。"""
+    def _start_warmup_locked(self, hold=False):
+        """用当前实测位姿播种全量目标，在用户操作前消耗驱动冷启动缓存。"""
         if (self._warmup_done or self._targets or self._trajectory
                 or not self.enabled or self.estop):
             return False
@@ -441,8 +469,18 @@ class ProRobot:
         self._command = dict(snapshot)
         self._warmup_done = True
         self._warmup_pending = False
-        self.log(f'[pro] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
+        if hold:
+            self._warmup_until = 0.0
+            self._warmup_targets = {}
+            self.log(f'[pro] 已按当前实测位姿预热 {len(snapshot)} 个关节（follow）')
+        else:
+            self._warmup_until = time.monotonic() + WARMUP_S
+            self._warmup_targets = dict(snapshot)
+            self.log(f'[pro] 已按当前实测位姿预热 {len(snapshot)} 个关节（{WARMUP_S:g}s）')
         return True
+
+    def _start_follow_warmup_locked(self):
+        return self._start_warmup_locked(hold=True)
 
     def get_joint_states(self):
         with self._lock:

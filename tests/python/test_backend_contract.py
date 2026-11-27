@@ -371,6 +371,29 @@ class BackendContractTest(unittest.TestCase):
             self.assertEqual(robot._targets[joint], 0.2)
             self.assertTrue(robot._warmup_done)
 
+    def test_dex_enable_warmup_ends_when_trajectory_starts(self):
+        node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        readings = self.seed_controllable_state(robot, jm)
+        expected = {name: info['position'] for name, info in readings.items()}
+        joint = self.controllable_joint(jm)
+
+        robot.enable()
+        with robot._lock:
+            self.assertTrue(robot._warmup_done)
+            self.assertGreater(robot._warmup_until, time.monotonic())
+            self.assertEqual(robot._targets, expected)
+
+        robot.start_trajectory('traj-warmup', [
+            {'t': 0.0, 'targets': {joint: expected[joint]}},
+            {'t': 0.1, 'targets': {joint: expected[joint] + 0.01}},
+        ])
+        with robot._lock:
+            self.assertEqual(robot._warmup_until, 0.0)
+            self.assertEqual(robot._warmup_targets, {})
+            self.assertEqual(robot.mode, 'execute')
+        self.fire_timers(node)
+        self.assertTrue(any(pub.messages for pub in node.publishers))
+
     def test_dex_follow_warmup_pending_until_state_arrives(self):
         _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
         readings = self.seed_controllable_state(robot, jm, stale=True)
