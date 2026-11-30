@@ -5,7 +5,11 @@
 #   sudo robot-editor start | stop | restart   一体化启停：桥接 + 前端 nginx
 #        robot-editor status                   服务状态 + 端口监听 + 配置摘要
 #        robot-editor logs [-f]                查看日志（journald）
-#        robot-editor config [编辑器]           查看 / 编辑配置文件
+#        robot-editor config [编辑器]           查看 / 编辑现场覆盖配置
+#        sudo robot-editor config unpin <KEY>  解除单项覆盖，恢复跟随机型默认
+#        sudo robot-editor config reset        备份并恢复纯覆盖模板
+#        robot-editor effective                查看生效配置（机型默认 + 现场覆盖）
+#        sudo robot-editor set-model <机型ID>  切换机型
 #        robot-editor check                    安装自检（配置文件、Python 依赖、ROS 环境、端口）
 #        robot-editor run                      前台运行（调试用，Ctrl+C 停止）
 #
@@ -17,13 +21,50 @@ SERVICE=robot-editor
 APP_DIR=${ROBOT_EDITOR_APP:-/opt/robot-editor}
 ENTRY="$APP_DIR/dex/dex_bridge.py"
 CONF=${ROBOT_EDITOR_CONF:-/etc/robot-editor/bridge.conf}
+MODEL_FILE=${ROBOT_EDITOR_MODEL_FILE:-/etc/robot-editor/model}
+DEFAULTS_DIR=${ROBOT_EDITOR_DEFAULTS_DIR:-/usr/share/robot-editor/firmwares}
+INDEX_FILE="$DEFAULTS_DIR/index.tsv"
+CONFIG_TEMPLATE=${ROBOT_EDITOR_CONFIG_TEMPLATE:-/usr/share/robot-editor/bridge.conf.template}
 
 die() { echo "robot-editor: $*" >&2; exit 1; }
 
+# 生效配置 = 包内机型默认 + 现场 bridge.conf 覆盖；机型以 MODEL_FILE 为准。
 load_conf() {
     [ -f "$CONF" ] || die "缺少配置文件 $CONF（重装 robot-editor 可恢复默认配置）"
+
+    set +u
     # shellcheck disable=SC1090
     . "$CONF"
+    set -u
+    local legacy_model=${BRIDGE_MODEL:-}
+    local firmware_id=""
+
+    if [ -f "$MODEL_FILE" ]; then
+        read -r firmware_id < "$MODEL_FILE" || true
+        firmware_id=${firmware_id%%[[:space:]]*}
+    fi
+    # 尚未迁移的旧安装：按旧 bridge.conf 的 BRIDGE_MODEL 反查机型 ID（只读，不回写）
+    if [ -z "$firmware_id" ] && [ -n "$legacy_model" ] && [ -f "$INDEX_FILE" ]; then
+        firmware_id=$(awk -F '\t' -v m="$legacy_model" '$2 == m { print $1; exit }' "$INDEX_FILE")
+    fi
+    [ -n "$firmware_id" ] || die "缺少机型指针 $MODEL_FILE，且无法从 bridge.conf 推断机型；请执行 sudo robot-editor set-model <机型ID>"
+    case "$firmware_id" in
+        *[!A-Za-z0-9_-]*) die "非法机型 ID: $firmware_id" ;;
+    esac
+
+    DEFAULT_FILE="$DEFAULTS_DIR/$firmware_id/bridge.default"
+    [ -f "$DEFAULT_FILE" ] || die "找不到机型默认配置 $DEFAULT_FILE"
+
+    set +u
+    # shellcheck disable=SC1090
+    . "$DEFAULT_FILE"
+    local default_model=${BRIDGE_MODEL:-}
+    # shellcheck disable=SC1090
+    . "$CONF"
+    set -u
+    # conffile 里可能残留旧 BRIDGE_MODEL，机型始终以指针选定的默认配置为准
+    BRIDGE_MODEL=$default_model
+    ACTIVE_FIRMWARE=$firmware_id
 }
 
 need_root() {
@@ -34,6 +75,71 @@ port_listening() {   # $1=tcp|udp $2=port
     local flag="-ltn"
     [ "$1" = udp ] && flag="-lun"
     ss "$flag" 2>/dev/null | grep -q ":$2\b"
+}
+
+cmd_set_model() {
+    need_root set-model
+    local id=${1:-}
+    [ -n "$id" ] || die "用法：sudo robot-editor set-model <机型ID>"
+    case "$id" in
+        *[!A-Za-z0-9_-]*) die "非法机型 ID: $id" ;;
+    esac
+    [ -f "$DEFAULTS_DIR/$id/bridge.default" ] || die "未知机型 ID: $id（可用：$(ls "$DEFAULTS_DIR" | tr '\n' ' ')）"
+    printf '%s\n' "$id" > "$MODEL_FILE"
+    echo "robot-editor: 机型已设为 $id"
+}
+
+cmd_effective() {
+    load_conf
+    echo "=== 生效配置 ==="
+    echo "机型 ID  : $ACTIVE_FIRMWARE"
+    echo "机型     : $BRIDGE_MODEL"
+    echo "默认配置 : $DEFAULT_FILE"
+    echo "现场覆盖 : $CONF"
+    echo
+    local key value
+    for key in ROS_SETUP BRIDGE_MODEL BRIDGE_HAND BRIDGE_SPD BRIDGE_CUR \
+               BRIDGE_MAX_SPEED BRIDGE_HAND_PROBE_TIMEOUT BRIDGE_RELEASE_AFTER \
+               BRIDGE_EXTRA WS_PORT STATUS_PORT CAMERA_PORT BEACON_PORT; do
+        eval "value=\${$key:-}"
+        printf '%s=%s\n' "$key" "$value"
+    done
+}
+
+config_backup() {
+    [ -f "$CONF" ] || die "配置文件不存在：$CONF"
+    local backup="$CONF.bak.$(date +%Y%m%d%H%M%S)"
+    cp -p "$CONF" "$backup" || die "备份失败：$backup"
+    echo "robot-editor: 已备份 $backup"
+}
+
+cmd_config_reset() {
+    need_root reset
+    [ -f "$CONFIG_TEMPLATE" ] || die "找不到配置模板 $CONFIG_TEMPLATE"
+    config_backup
+    cat "$CONFIG_TEMPLATE" > "$CONF" || die "恢复模板失败"
+    chmod 644 "$CONF" || true
+    echo "robot-editor: 已恢复现场配置为模板；重启后完全跟随机型默认"
+}
+
+cmd_config_unpin() {
+    need_root unpin
+    [ $# -gt 0 ] || die "用法：sudo robot-editor config unpin <KEY> [KEY...]"
+    local key alternation=""
+    for key in "$@"; do
+        case "$key" in
+            [A-Z]*) ;;
+            *) die "非法配置键：$key" ;;
+        esac
+        case "$key" in
+            *[!A-Z0-9_]*) die "非法配置键：$key" ;;
+        esac
+        [ -n "$alternation" ] && alternation="$alternation|"
+        alternation="${alternation}^${key}="
+    done
+    config_backup
+    sed -i -E "/${alternation}/d" "$CONF" || die "删除覆盖项失败"
+    echo "robot-editor: 已解除覆盖：$*（生效值将来自机型默认）"
 }
 
 cmd_exec() {
@@ -66,6 +172,7 @@ cmd_exec() {
         --camera-port "${CAMERA_PORT:-8083}"
         --beacon-port "${BEACON_PORT:-45678}"
         --hand "${BRIDGE_HAND:-auto}"
+        --hand-probe-timeout "${BRIDGE_HAND_PROBE_TIMEOUT:-45}"
         --spd "${BRIDGE_SPD:-0.3}"
         --cur "${BRIDGE_CUR:-10}"
         --max-speed "${BRIDGE_MAX_SPEED:-1.2}"
@@ -117,6 +224,9 @@ cmd_check() {
     fi
 
     load_conf
+    echo "机型 ID  : $ACTIVE_FIRMWARE"
+    echo "机型     : $BRIDGE_MODEL"
+    echo "默认配置 : $DEFAULT_FILE"
     local item missing=()
     IFS=':' read -r -a _setups <<< "${ROS_SETUP:-}"
     for item in "${_setups[@]}"; do
@@ -151,14 +261,16 @@ case "${1:-}" in
     logs)    shift; journalctl -u "$SERVICE" -n 200 "$@" ;;
     config)
         shift
-        if [ $# -gt 0 ]; then
-            need_root config
-            "${1:-vi}" "$CONF"
-        else
-            cat "$CONF"
-        fi
+        case "${1:-}" in
+            unpin) shift; cmd_config_unpin "$@" ;;
+            reset) cmd_config_reset ;;
+            '')    cat "$CONF" ;;
+            *)     need_root config; "$1" "$CONF" ;;
+        esac
         ;;
     check)   cmd_check ;;
+    effective) cmd_effective ;;
+    set-model) shift; cmd_set_model "${1:-}" ;;
     ""|-h|--help|help)
         cat <<'EOF'
 robot-editor — TienKung Dex 桥接服务管理命令
@@ -166,10 +278,14 @@ robot-editor — TienKung Dex 桥接服务管理命令
   sudo robot-editor start | stop | restart   一体化启停：桥接 + 前端 nginx
        robot-editor status                   服务状态 + 端口监听 + 连接地址
        robot-editor logs [-f]                查看日志（journald）
-       robot-editor config [编辑器]           查看 / 编辑配置
+       robot-editor config [编辑器]           查看 / 编辑现场覆盖配置
+       sudo robot-editor config unpin <KEY>  解除单项覆盖（可多个 KEY），恢复跟随默认
+       sudo robot-editor config reset        备份当前 conffile 并恢复纯覆盖模板
+       robot-editor effective                查看生效配置（机型默认 + 现场覆盖）
+       sudo robot-editor set-model <机型ID>  切换机型（tienkung_dex / tienkung_pro / ...）
        robot-editor check                    安装自检（配置/依赖/ROS/端口）
        robot-editor run                      前台运行（无 systemd 时用，Ctrl+C 停止）
 EOF
         ;;
-    *) echo "未知命令：$1（可用 start/stop/restart/status/logs/config/check/run）" >&2; exit 2 ;;
+    *) echo "未知命令：$1（可用 start/stop/restart/status/logs/config/effective/set-model/check/run）" >&2; exit 2 ;;
 esac

@@ -1,0 +1,43 @@
+{
+  "model": "walker-tienkung-pro",
+  "joints": {
+    "head_roll_joint": -0.0020995140075683594,
+    "head_pitch_joint": 0.006579399108886719,
+    "head_yaw_joint": -0.0027971267700195312,
+    "shoulder_pitch_l_joint": -2.4318695068359375e-05,
+    "shoulder_roll_l_joint": 0.1750178337097168,
+    "shoulder_yaw_l_joint": 4.8160552978515625e-05,
+    "elbow_pitch_l_joint": -0.2968254089355469,
+    "elbow_yaw_l_joint": -2.384185791015625e-05,
+    "wrist_pitch_l_joint": 0.002628326416015625,
+    "wrist_roll_l_joint": -0.0025682449340820312,
+    "shoulder_pitch_r_joint": 4.8160552978515625e-05,
+    "shoulder_roll_r_joint": -0.17664813995361328,
+    "shoulder_yaw_r_joint": 4.76837158203125e-07,
+    "elbow_pitch_r_joint": -0.2933979034423828,
+    "elbow_yaw_r_joint": 4.76837158203125e-07,
+    "wrist_pitch_r_joint": 0.007935047149658203,
+    "wrist_roll_r_joint": 0.0023865699768066406,
+    "body_yaw_joint": -0.0014142990112304688
+  },
+  "hands": {
+    "left": [
+      1.0,
+      0.9869999997317791,
+      1.0,
+      1.0,
+      0.8999999985098839,
+      0.014999985694885254
+    ],
+    "right": [
+      1.0,
+      0.9989999999525025,
+      0.9979999999050051,
+      0.9959999998100102,
+      0.9020000025629997,
+      0.015999972820281982
+    ]
+  },
+  "vendor": "inspire",
+  "savedAt": 1795670566610
+}

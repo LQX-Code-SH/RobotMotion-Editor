@@ -199,16 +199,17 @@ function normalizeConnection(input = {}) {
     return { host, port, username, password, privateKeyPath };
 }
 
-/** 需要写进 /etc/robot-editor/bridge.conf 的键值（机型 + 端口 + 固件参数） */
-function configUpdates(firmware, ports) {
-    const updates = {
-        BRIDGE_MODEL: firmware.model,
-        WS_PORT: String(ports.control),
-        STATUS_PORT: String(ports.status),
-        CAMERA_PORT: String(ports.camera),
-        BEACON_PORT: String(ports.beacon),
-        ...(firmware.config || {}),
+/** 只把用户显式指定的端口写进现场 conffile；机型/手型/速度等走包内机型默认配置 */
+function configUpdates(ports, requested = {}) {
+    const keyByPort = {
+        control: 'WS_PORT', status: 'STATUS_PORT',
+        camera: 'CAMERA_PORT', beacon: 'BEACON_PORT',
     };
+    const updates = {};
+    for (const [port, key] of Object.entries(keyByPort)) {
+        if (requested[port] === undefined || requested[port] === null || requested[port] === '') continue;
+        updates[key] = String(ports[port]);
+    }
     for (const [key, value] of Object.entries(updates)) {
         if (!CONFIG_KEY_RE.test(key)) throw bad(`配置项键名非法：${key}`);
         if (!CONFIG_VALUE_RE.test(String(value))) throw bad(`配置项 ${key} 的值非法：${value}`);
@@ -597,7 +598,8 @@ export async function deploy(options, emit = () => {}) {
     if (!pkg.available) throw bad(pkg.error);
 
     const remoteDeb = `${REMOTE_TMP}/${pkg.name}`;
-    const updates = configUpdates(firmware, ports);
+    const requestedPorts = options.ports || {};
+    const updates = configUpdates(ports, requestedPorts);
 
     step('connect', '连接机器人', 'running', `${connInfo.username}@${connInfo.host}:${connInfo.port}`);
     const conn = await connect(connInfo);
@@ -618,9 +620,11 @@ export async function deploy(options, emit = () => {}) {
 
         step('install', '安装（apt）', 'running');
         // apt 会自动补齐依赖（nginx / python3 / python3-websockets）；
-        // conffile 冲突时保留现有配置，避免覆盖现场已调好的 bridge.conf。
-        const apt = `env DEBIAN_FRONTEND=noninteractive apt-get install -y ` +
-            `-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ${shellQuote(remoteDeb)}`;
+        // 只保留 --force-confold：conffile 冲突时保留现场 bridge.conf。
+        // --force-confdef 会优先采用包内默认配置，曾导致 dex 现场配置被覆盖。
+        // --reinstall 确保同版本号部署也会重新解包，否则 apt 直接跳过、新代码不生效。
+        const apt = `env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall ` +
+            `-o Dpkg::Options::=--force-confold ${shellQuote(remoteDeb)}`;
         try {
             await runSudo(conn, apt, {
                 password: connInfo.password,
@@ -636,10 +640,20 @@ export async function deploy(options, emit = () => {}) {
         const installedNow = await queryInstalledVersion(conn, service);
         step('install', '安装（apt）', 'ok', installedNow ? `${service} ${installedNow}` : pkg.version);
 
-        step('config', '写入配置', 'running', configPath);
-        await applyConfig(conn, { configPath, updates, password: connInfo.password, onLog: log });
-        step('config', '写入配置', 'ok',
-            `控制=${ports.control} 状态=${ports.status} 相机=${ports.camera} 信标=${ports.beacon}`);
+        // 机型由包内默认配置决定，安装器只切换指针，不改现场 bridge.conf 的机型/手型/参数
+        step('model', '选择机型', 'running', firmware.id);
+        await runSudo(conn, `robot-editor set-model ${shellQuote(firmware.id)}`, {
+            password: connInfo.password, onLog: log, timeoutMs: 30000,
+        });
+        step('model', '选择机型', 'ok', firmware.model);
+
+        if (Object.keys(updates).length) {
+            step('config', '写入显式端口', 'running', configPath);
+            await applyConfig(conn, { configPath, updates, password: connInfo.password, onLog: log });
+            step('config', '写入显式端口', 'ok', Object.entries(updates).map(([k, v]) => `${k}=${v}`).join(' '));
+        } else {
+            step('config', '端口配置', 'ok', '跟随机型默认（未显式指定）');
+        }
 
         // 安装默认不启动（避免装完上电就动）；原本在运行的实例重启一次以应用新代码
         const { active: wasActive } = await serviceActive(conn, service);

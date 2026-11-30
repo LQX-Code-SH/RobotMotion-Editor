@@ -142,7 +142,8 @@ export function isScalarJoint(joint) {
 // 匹配按词边界进行，避免 overhead 之类的词误命中 head。
 const JOINT_REGION_PATTERNS = [
     ['head', /(?:^|[^a-z])(?:head|neck|skull|jaw)(?:[^a-z]|$)/i],
-    ['waist', /(?:^|[^a-z])(?:waist|torso|spine|trunk|abdomen|pelvis)(?:[^a-z]|$)/i],
+    // TienKung Pro 的腰关节叫 body_yaw_joint（无 waist/spine 字样），需显式纳入腰部。
+    ['waist', /(?:^|[^a-z])(?:(?:waist|torso|spine|trunk|abdomen|pelvis)|body_(?:yaw|pitch|roll))(?:[^a-z]|$)/i],
     ['hand', /(?:^|[^a-z])(?:hand|finger|thumb|index|middle|ring|little|pinky|palm|gripper|claw|manipulator)(?:[^a-z]|$)/i],
     ['arm', /(?:^|[^a-z])(?:shoulder|clavicle|elbow|wrist|forearm|arm|sixforce)(?:[^a-z]|$)/i],
     ['leg', /(?:^|[^a-z])(?:hip|thigh|knee|shin|calf|ankle|foot|feet|toe|leg)(?:[^a-z]|$)/i]
@@ -166,16 +167,22 @@ export const JOINT_PARTS = [
  * @param {string} jointName
  * @returns {'head'|'waist'|'leftArm'|'rightArm'|'arm'|'leftHand'|'rightHand'|'hand'|'leftLeg'|'rightLeg'|'leg'|'other'}
  */
-// 手部被动耦合关节：Inspire RH56 的 *_dip_joint、BrainCo Revo 的 *_distal_joint。
-// 它们由主动关节经连杆/mimic 带动，真机没有独立电机，关节面板不展示。
+// 手部被动（mimic 耦合）关节：由主动关节经连杆带动，真机没有独立电机，关节面板不展示。
+// 首选判据是 URDF <mimic> 元数据（覆盖所有机型的耦合关节，含 TienKung Pro 每手 6 个
+// *_thumb_3/4_joint、*_index_2_joint 等）；命名正则仅作无元数据时的兜底：
+// Inspire RH56 的 *_dip_joint、BrainCo Revo 的 *_distal_joint。
 const PASSIVE_HAND_JOINT_PATTERN = /_(?:dip|distal)_joint$/i;
 
 /**
  * 是否为手部被动（无独立驱动）关节。
- * @param {string} jointName
+ * @param {{name: string, mimicJoint?: string}|string} joint 关节对象或关节名
  */
-export function isPassiveHandJoint(jointName) {
-    return PASSIVE_HAND_JOINT_PATTERN.test(String(jointName || ''));
+export function isPassiveHandJoint(joint) {
+    if (!joint) return false;
+    if (typeof joint === 'string') return PASSIVE_HAND_JOINT_PATTERN.test(joint);
+    // URDF <mimic>：存在 mimicJoint 即表明该关节随动、不可独立驱动。
+    if (joint.mimicJoint) return true;
+    return PASSIVE_HAND_JOINT_PATTERN.test(String(joint.name || ''));
 }
 
 export function classifyJointPart(jointName) {

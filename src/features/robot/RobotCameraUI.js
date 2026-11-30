@@ -1,52 +1,69 @@
+import { RobotBridgeClient } from './RobotBridgeClient.js';
+
 /**
- * 真机相机预览：工具栏「相机」按钮 + 倒三角相机菜单 + 悬浮预览窗口。
+ * 真机相机预览：工具栏「相机」按钮 + 倒三角多选菜单 + 每路相机一个可移动/缩放悬浮窗。
  *
- * 数据来自 RobotBridgeClient：
- *  - 相机清单：welcome.cameras / `cameras` 消息（TienKung Dex 桥接扩展）
- *  - 视频帧：订阅后由 `camera_frame` 推送（JPEG base64）
- *
- * 可用性判定（相机未启动时菜单灰显、预览黑屏提示）：
- *  - 打开菜单时对未预览的相机做一次 1 fps 短探测，1.5s 内无帧即标记为不可用；
- *  - 预览订阅后 2.5s 内无首帧同样标记；之后若恢复出帧会自动解除灰显并正常显示。
+ * 每路预览使用独立的 RobotBridgeClient（独立 WebSocket），因此背压、断线、
+ * 订阅状态互不牵连；菜单查看/服务启停仍走主控制连接。
  */
 
 const CAMERA_FPS = 10;
+// 桥接实测：compressed（尤其 <=640 的 JPEG 透传）可稳定 20fps；raw 保持 10fps。
+const CAMERA_FPS_COMPRESSED = 20;
 const FIRST_FRAME_TIMEOUT_MS = 2500;
 const PROBE_TIMEOUT_MS = 1500;
 const PROBE_INTERVAL_MS = 5000;
 
 const CAMERA_LABELS = {
     head: '头部相机',
+    head_depth: '头部深度',
     waist: '腰部相机',
+    waist_depth: '腰部深度',
+    back: '背部相机',
+    back_depth: '背部深度',
     wrist_left: '左腕相机',
     wrist_right: '右腕相机',
+};
+
+// Dex 的腰部相机服务在本体板内，不需要隐藏；仅隐藏 Pro 上经导航 Orin 跨机发布、
+// 分片重组失败的 back / back_depth 两路大帧（约 2.7 MB）。待链路修复后恢复。
+const HIDDEN_CAMERAS = new Set(['back', 'back_depth']);
+
+// 与 dex_bridge.CAMERA_SERVICES 保持一致：RGB 与深度共用同一个 systemd 服务。
+const CAMERA_SERVICES = {
+    head: 'orbbec_head.service',
+    head_depth: 'orbbec_head.service',
+    waist: 'orbbec_waist.service',
+    waist_depth: 'orbbec_waist.service',
+    back: 'orbbec_back.service',
+    back_depth: 'orbbec_back.service',
+    wrist_left: 'realsense_wrist_left.service',
+    wrist_right: 'realsense_wrist_right.service',
 };
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class RobotCameraUI {
-    /**
-     * @param {object} deps
-     * @param {object} deps.client RobotBridgeClient 实例
-     * @param {(level:string, message:string) => void} [deps.log] 日志回调
-     */
     constructor({ client, log = () => {} }) {
         this.client = client;
         this.log = log;
 
         this.cameras = [];
-        this.selected = null;
+        this.enabled = new Set();
         this.connected = false;
         this.visible = false;
 
-        /** cameraId -> true（有帧）/ false（无帧）/ undefined（未知） */
+        /** cameraId -> true/false/undefined */
         this.availability = new Map();
+        /** serviceId（RGB 与深度共用） */
         this._serviceBusy = new Set();
         this._serviceAttempted = new Set();
         this._serviceRetryTimer = null;
 
-        this._subscribedCamera = null;
-        this._watchdog = null;
+        /** cameraId -> { id, win, img, overlay, client, watchdog, ... } */
+        this.views = new Map();
+        this._zIndex = 1300;
+
         this._probing = false;
         this._lastProbeAt = 0;
         this._probePromise = null;
@@ -54,16 +71,6 @@ export class RobotCameraUI {
         this._button = null;
         this._caret = null;
         this._menu = null;
-        this._panel = null;
-        this._img = null;
-        this._overlay = null;
-        this._overlayTitle = null;
-        this._overlayDetail = null;
-        this._overlayAction = null;
-        this._titleEl = null;
-        this._fpsEl = null;
-        this._frames = 0;
-        this._fpsAt = 0;
 
         this._init();
     }
@@ -98,9 +105,9 @@ export class RobotCameraUI {
     setConnected(connected, cameras = null) {
         this.connected = Boolean(connected);
         if (!this.connected) {
-            this.hide();
+            this._closeAllViews();
+            this.enabled.clear();
             this.cameras = [];
-            this.selected = null;
             this.availability.clear();
             this._serviceBusy.clear();
             this._serviceAttempted.clear();
@@ -110,180 +117,190 @@ export class RobotCameraUI {
             this._updateButton();
             return;
         }
-        // Dex 桥接的 welcome 自带 cameras；Node 桥接没有相机通道，按空清单处理
         this.setCameras(Array.isArray(cameras) ? cameras : []);
     }
 
     setCameras(cameras) {
-        this.cameras = (cameras || []).filter((camera) => camera && camera.id);
-
+        this.cameras = (cameras || []).filter(
+            (camera) => camera && camera.id && !HIDDEN_CAMERAS.has(camera.id));
         const known = new Set(this.cameras.map((camera) => camera.id));
+
         for (const id of [...this.availability.keys()]) {
             if (!known.has(id)) this.availability.delete(id);
         }
-
-        if (!this.cameras.length) {
-            this.selected = null;
-            this.hide();
-        } else if (!this.selected || !this.cameras.some((camera) => camera.id === this.selected)) {
-            this.selected = this.cameras[0].id;
+        for (const id of [...this.enabled]) {
+            if (!known.has(id)) this.enabled.delete(id);
         }
 
-        if (this.visible && this.cameras.length) this._subscribe();
-        this._updatePanelTitle();
+        if (this.visible) this._syncViews();
         if (this._menu && !this._menu.hidden) this._renderMenu();
     }
 
     // ---------- 预览开关 ----------
 
     toggle() {
-        if (this.visible) this.hide();
-        else this.show();
+        this.visible = !this.visible;
+        if (this.visible) {
+            if (!this.connected) {
+                this.log('error', '请先连接机器人，再预览相机。');
+                this.visible = false;
+            } else if (!this.cameras.length) {
+                this.log('warning', '当前设备没有可用相机。');
+                this.visible = false;
+            } else {
+                this._syncViews();
+            }
+        } else {
+            this._closeAllViews();
+        }
+        this._updateButton();
     }
 
     show() {
-        if (!this.connected) {
-            this.log('error', '请先连接机器人，再预览相机。');
-            return;
-        }
-        if (!this.cameras.length) {
-            this.log('warning', '当前设备没有可用相机（Node 桥接不支持相机通道）。');
-            return;
-        }
-        if (!this.selected) this.selected = this.cameras[0].id;
-
-        // 已选中但已知无信号时，优先切到其他可用相机
-        if (this.availability.get(this.selected) === false) {
-            const usable = this.cameras.find((camera) => this.availability.get(camera.id) !== false);
-            if (usable) this.selected = usable.id;
-        }
-
-        this.visible = true;
-        this._ensurePanel();
-        this._panel.hidden = false;
-        this._updatePanelTitle();
-        this._subscribe();
-        this._updateButton();
+        if (!this.visible) this.toggle();
     }
 
     hide() {
-        this.visible = false;
-        this._unsubscribe();
-        clearTimeout(this._watchdog);
-        this._watchdog = null;
-        if (this._panel) {
-            this._panel.hidden = true;
-            if (this._img) this._img.removeAttribute('src');
+        if (this.visible) this.toggle();
+    }
+
+    /** 菜单勾选变化：每选一个就多一个独立悬浮窗。 */
+    toggleCamera(cameraId) {
+        if (!cameraId) return;
+        if (this.enabled.has(cameraId)) {
+            this.enabled.delete(cameraId);
+            this._closeView(cameraId);
+        } else {
+            this.enabled.add(cameraId);
+            this.visible = true;
+            this._openView(cameraId);
         }
-        this._hideOverlay();
+        this._renderMenu();
         this._updateButton();
     }
 
-    select(cameraId) {
-        if (!cameraId || cameraId === this.selected) return;
-        if (this.availability.get(cameraId) === false) return;
-        this.selected = cameraId;
-        this._frames = 0;
-        this._fpsAt = 0;
-        if (this._fpsEl) this._fpsEl.textContent = '--';
-        this._updatePanelTitle();
-        if (this.visible) this._subscribe();
-    }
+    // ---------- 每路独立 WS + 独立悬浮窗 ----------
 
-    // ---------- 订阅 ----------
-
-    _subscribe() {
-        const camera = this.selected;
-        if (!camera || this._subscribedCamera === camera) return;
-        Promise.resolve(this._resubscribe(camera)).catch((err) => {
-            this.log('error', `相机订阅失败：${err?.message || err}`);
-        });
-    }
-
-    async _resubscribe(camera) {
-        // 探测用的临时订阅与预览共用同一个 WS token，必须等探测退订完成再订阅
-        if (this._probePromise) {
-            try { await this._probePromise; } catch { /* ignore */ }
+    _syncViews() {
+        for (const id of [...this.views.keys()]) {
+            if (!this.enabled.has(id)) this._closeView(id);
         }
-        await this._unsubscribe();
-        if (!this.visible || this.selected !== camera) return;
-
-        this._subscribedCamera = camera;
-        this._frames = 0;
-        this._fpsAt = 0;
-        if (this._fpsEl) this._fpsEl.textContent = '--';
-
-        if (this.availability.get(camera) === false) {
-            this._showOverlay('相机无信号', `${this._label(camera)} 未启动或暂无图像`);
-        } else {
-            this._showOverlay('等待画面…', `正在订阅 ${this._label(camera)}`);
-        }
-
-        const ack = await this.client.subscribeCamera(camera, CAMERA_FPS);
-        if (this._subscribedCamera !== camera) return;
-
-        if (ack?.accepted) {
-            this._armWatchdog(camera);
-            this.log('system', `相机预览：${this._label(camera)}（${ack.transport || 'raw'}）`);
-        } else {
-            this._subscribedCamera = null;
-            this.availability.set(camera, false);
-            this._showOverlay('相机无信号', ack?.reason || '订阅失败');
-            this.log('warning', `相机订阅失败：${this._label(camera)} ${ack?.reason || '未知原因'}`);
+        for (const id of this.enabled) {
+            if (!this.views.has(id)) this._openView(id);
         }
     }
 
-    async _unsubscribe() {
-        clearTimeout(this._watchdog);
-        this._watchdog = null;
-        const camera = this._subscribedCamera;
-        this._subscribedCamera = null;
-        if (!camera) return;
+    _cameraUrl() {
+        return this.client?.url || null;
+    }
+
+    async _openView(cameraId) {
+        if (this.views.has(cameraId) || !this.connected) return;
+        const url = this._cameraUrl();
+        if (!url) {
+            this.log('error', '机器人尚未连接，无法订阅相机。');
+            return;
+        }
+
+        const view = this._createWindow(cameraId);
+        this.views.set(cameraId, view);
+
+        const client = new RobotBridgeClient();
+        view.client = client;
+        client.onCameraFrame = (msg) => this._onViewFrame(cameraId, msg);
+        client.onClose = () => {
+            if (!this.views.has(cameraId)) return;
+            this._showViewOverlay(cameraId, '连接断开', '相机通道已断开');
+        };
+
         try {
-            await this.client.unsubscribeCamera(camera);
-        } catch { /* 断线时忽略 */ }
+            await client.connect(url, { timeoutMs: 8000 });
+            const ack = await client.subscribeCamera(cameraId, CAMERA_FPS);
+            if (!ack?.accepted) {
+                this.availability.set(cameraId, false);
+                this._showViewOverlay(cameraId, '相机无信号', ack?.reason || '订阅失败');
+                this._updateOverlayActions();
+                this._renderMenu();
+                return;
+            }
+
+            let fps = CAMERA_FPS;
+            if (ack.transport === 'compressed' && CAMERA_FPS_COMPRESSED !== CAMERA_FPS) {
+                const upgraded = await client.subscribeCamera(cameraId, CAMERA_FPS_COMPRESSED);
+                if (upgraded?.accepted) fps = CAMERA_FPS_COMPRESSED;
+                else this.log('warning', `${this._label(cameraId)} 压缩流提速失败，保持 ${CAMERA_FPS} fps`);
+            }
+
+            this._armViewWatchdog(cameraId);
+            this.log('system', `相机预览：${this._label(cameraId)}（${ack.transport || 'raw'}，${fps} fps）`);
+        } catch (err) {
+            this.availability.set(cameraId, false);
+            this._showViewOverlay(cameraId, '相机连接失败', err?.message || String(err));
+            this._updateOverlayActions();
+            this._renderMenu();
+        }
     }
 
-    /** 订阅后若迟迟没有首帧，判定该路相机未启动。 */
-    _armWatchdog(camera) {
-        clearTimeout(this._watchdog);
-        this._watchdog = setTimeout(() => {
-            this._watchdog = null;
-            if (this._subscribedCamera !== camera) return;
-            if (this.availability.get(camera) === true) return;
+    _closeView(cameraId) {
+        const view = this.views.get(cameraId);
+        if (!view) return;
+        clearTimeout(view.watchdog);
+        try { view.client?.close(); } catch { /* ignore */ }
+        view.win.remove();
+        this.views.delete(cameraId);
+    }
 
-            this.availability.set(camera, false);
-            this._showOverlay('相机无信号', `${this._label(camera)} 未启动或暂无图像`);
-            if (this._menu && !this._menu.hidden) this._renderMenu();
+    _closeAllViews() {
+        for (const id of [...this.views.keys()]) this._closeView(id);
+    }
+
+    _armViewWatchdog(cameraId) {
+        const view = this.views.get(cameraId);
+        if (!view) return;
+        clearTimeout(view.watchdog);
+        view.watchdog = setTimeout(() => {
+            const current = this.views.get(cameraId);
+            if (!current || current !== view) return;
+            if (this.availability.get(cameraId) === true) return;
+            this.availability.set(cameraId, false);
+            this._showViewOverlay(cameraId, '相机无信号', `${this._label(cameraId)} 未启动或暂无图像`);
+            this._updateOverlayActions();
+            this._renderMenu();
         }, FIRST_FRAME_TIMEOUT_MS);
     }
 
-    _onFrame(msg) {
-        if (!msg?.data) return;
-        this.availability.set(msg.camera, true);
+    _onViewFrame(cameraId, msg) {
+        const view = this.views.get(cameraId);
+        if (!view) return;
+        this.availability.set(cameraId, true);
+        clearTimeout(view.watchdog);
+        view.watchdog = null;
+        view.overlay.hidden = true;
+        if (msg?.data) view.img.src = `data:image/jpeg;base64,${msg.data}`;
 
-        // 探测帧只更新可用性，不显示
-        if (msg.camera !== this.selected || !this.visible) return;
-
-        clearTimeout(this._watchdog);
-        this._watchdog = null;
-        this._hideOverlay();
-        if (this._img) this._img.src = `data:image/jpeg;base64,${msg.data}`;
-
-        this._frames += 1;
+        view.frames += 1;
         const now = performance.now();
-        if (!this._fpsAt) this._fpsAt = now;
-        if (now - this._fpsAt >= 1000) {
-            const fps = (this._frames * 1000) / (now - this._fpsAt);
-            if (this._fpsEl) {
-                this._fpsEl.textContent = `${fps.toFixed(1)} fps · ${msg.width}×${msg.height}`;
-            }
-            this._frames = 0;
-            this._fpsAt = now;
+        if (!view.fpsAt) view.fpsAt = now;
+        if (now - view.fpsAt >= 1000) {
+            view.fpsEl.textContent = `${(view.frames * 1000 / (now - view.fpsAt)).toFixed(1)} fps · ${msg.width}×${msg.height}`;
+            view.frames = 0;
+            view.fpsAt = now;
         }
     }
 
-    // ---------- 相机可用性探测 ----------
+    /** 主连接上的相机帧（兼容旧桥接/探测帧）。 */
+    _onFrame(msg) {
+        const cameraId = msg?.camera;
+        if (!cameraId) return;
+        if (this.views.has(cameraId)) {
+            this._onViewFrame(cameraId, msg);
+            return;
+        }
+        this.availability.set(cameraId, true);
+        this._renderMenu();
+    }
+
+    // ---------- 可用性探测（只探测未开窗口的相机） ----------
 
     async _probeAll() {
         try {
@@ -291,7 +308,6 @@ export class RobotCameraUI {
         } catch (err) {
             this.log('warning', `相机可用性探测失败：${err?.message || err}`);
         } finally {
-            // 必须无条件复位：否则任何一次异常都会让后续探测永久停摆（菜单一直"检测中"）
             this._probing = false;
             this._probePromise = null;
         }
@@ -301,10 +317,9 @@ export class RobotCameraUI {
         if (this._probing) return;
         if (Date.now() - this._lastProbeAt < PROBE_INTERVAL_MS) return;
 
-        // 正在预览的那一路不重复探测：同一个 WS token 会覆盖预览订阅
         const targets = this.cameras
             .map((camera) => camera.id)
-            .filter((id) => !(this.visible && id === this.selected));
+            .filter((id) => !this.views.has(id));
         if (!targets.length) return;
 
         this._probing = true;
@@ -313,8 +328,6 @@ export class RobotCameraUI {
         this._renderMenu();
 
         try {
-            // 探针与预览走同一套 camera_subscribe（1fps）/camera_unsubscribe 协议。
-            // 必须串行：客户端按消息类型配对 ack，并发请求会互相覆盖导致假超时。
             for (const id of targets) {
                 const ack = await this.client.subscribeCamera(id, 1);
                 if (!ack?.accepted) this.availability.set(id, false);
@@ -322,10 +335,9 @@ export class RobotCameraUI {
             await delay(PROBE_TIMEOUT_MS);
         } finally {
             for (const id of targets) {
-                try { await this.client.unsubscribeCamera(id); } catch { /* 断线时忽略 */ }
+                try { await this.client.unsubscribeCamera(id); } catch { /* ignore */ }
             }
         }
-
         for (const id of targets) {
             if (this.availability.get(id) !== true) this.availability.set(id, false);
         }
@@ -336,20 +348,16 @@ export class RobotCameraUI {
 
     _ensureMenu() {
         if (this._menu) return this._menu;
-
         const menu = document.createElement('div');
         menu.className = 'joint-axes-menu camera-menu';
         menu.hidden = true;
-
         const head = document.createElement('div');
         head.className = 'joint-axes-menu-head';
         const title = document.createElement('span');
-        title.textContent = '相机预览话题';
+        title.textContent = '相机预览（多选）';
         head.appendChild(title);
-
         const list = document.createElement('div');
         list.className = 'joint-axes-menu-list camera-menu-list';
-
         menu.append(head, list);
         menu.addEventListener('click', (event) => event.stopPropagation());
         document.body.appendChild(menu);
@@ -366,21 +374,13 @@ export class RobotCameraUI {
         this._renderMenu();
         menu.hidden = false;
         this._caret.setAttribute('aria-expanded', 'true');
-
         const rect = this._caret.getBoundingClientRect();
         const width = menu.offsetWidth || 240;
         const height = menu.offsetHeight || 180;
-        const left = Math.min(
-            Math.max(8, rect.right - width),
-            Math.max(8, window.innerWidth - width - 8)
-        );
+        const left = Math.min(Math.max(8, rect.right - width), Math.max(8, window.innerWidth - width - 8));
         const below = rect.bottom + 8;
-        const top = below + height <= window.innerHeight - 8
-            ? below
-            : Math.max(8, rect.top - height - 8);
         menu.style.left = `${left}px`;
-        menu.style.top = `${top}px`;
-
+        menu.style.top = `${below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - height - 8)}px`;
         this._probePromise = this._probeAll();
     }
 
@@ -402,52 +402,57 @@ export class RobotCameraUI {
             return;
         }
 
+        // 同组（RGB + 深度）共享一个服务：任一路无画面即视为该服务未就绪，
+        // 且只在组内第一路显示一个启动/重启按钮，避免重复启停同一服务。
+        const serviceShown = new Set();
         for (const camera of this.cameras) {
             const state = this.availability.get(camera.id);
             const unavailable = state === false;
             const pending = this._probing && state === undefined;
-            const busy = this._serviceBusy.has(camera.id);
+            const service = this._serviceOf(camera.id);
+            const busy = this._serviceBusy.has(service);
+            const group = this.cameras.filter((item) => this._serviceOf(item.id) === service);
+            const groupDown = group.some((item) => this.availability.get(item.id) === false);
+            const showService = groupDown && !serviceShown.has(service);
+            if (showService) serviceShown.add(service);
 
             const row = document.createElement('div');
             row.className = 'camera-menu-row';
 
-            const item = document.createElement('button');
-            item.type = 'button';
-            item.className = [
+            const label = document.createElement('button');
+            label.type = 'button';
+            label.className = [
                 'camera-menu-item',
-                camera.id === this.selected ? 'active' : '',
+                this.enabled.has(camera.id) ? 'active' : '',
                 unavailable ? 'unavailable' : '',
             ].filter(Boolean).join(' ');
-            item.disabled = unavailable;
-            item.title = unavailable ? '相机未启动或暂无图像' : `预览 ${this._label(camera.id)}`;
+            label.disabled = unavailable && !this.enabled.has(camera.id);
+            label.title = unavailable ? '相机未启动或暂无图像' : '勾选后弹出独立预览窗';
 
+            const check = document.createElement('span');
+            check.className = 'camera-menu-check';
+            check.textContent = this.enabled.has(camera.id) ? '✓' : '';
             const name = document.createElement('span');
             name.textContent = this._label(camera.id);
-
             const tag = document.createElement('span');
             tag.className = 'camera-menu-tag';
-            tag.textContent = unavailable
+            tag.textContent = groupDown
                 ? (busy ? '启动中…' : '未启动')
-                : pending
-                    ? '检测中…'
-                    : (camera.transport || camera.id);
-
-            item.append(name, tag);
-            item.addEventListener('click', () => {
-                this.select(camera.id);
+                : pending ? '检测中…' : (camera.transport || camera.id);
+            label.append(check, name, tag);
+            label.addEventListener('click', () => {
+                this.toggleCamera(camera.id);
                 this._closeMenu();
             });
-            row.appendChild(item);
+            row.appendChild(label);
 
-            if (unavailable) {
+            if (showService) {
                 const start = document.createElement('button');
                 start.type = 'button';
                 start.className = 'camera-menu-service';
-                start.textContent = busy
-                    ? '启动中…'
-                    : (this._serviceAttempted.has(camera.id) ? '重启' : '启动');
+                start.textContent = busy ? '启动中…' : (this._serviceAttempted.has(service) ? '重启' : '启动');
                 start.disabled = busy;
-                start.title = `启动或重启 ${this._label(camera.id)} 对应的相机服务`;
+                start.title = `启动或重启 ${service}（同时影响 RGB 与深度）`;
                 start.addEventListener('click', (event) => {
                     event.stopPropagation();
                     this._startCameraService(camera.id);
@@ -458,24 +463,37 @@ export class RobotCameraUI {
         }
     }
 
-    /** 通过桥接重启该路相机对应的 systemd 服务，成功后重新探测。 */
+    /** 该相机对应的 systemd 服务（RGB 与深度共用）。 */
+    _serviceOf(cameraId) {
+        return CAMERA_SERVICES[cameraId] || cameraId;
+    }
+
+    /** 与服务同组的所有相机 id。 */
+    _serviceGroup(service) {
+        return this.cameras.filter((item) => this._serviceOf(item.id) === service).map((item) => item.id);
+    }
+
+    /** 通过桥接重启该相机所属 systemd 服务，成功后重新探测整组。 */
     async _startCameraService(cameraId) {
-        if (this._serviceBusy.has(cameraId)) return;
-        this._serviceBusy.add(cameraId);
+        const service = this._serviceOf(cameraId);
+        if (this._serviceBusy.has(service)) return;
+        this._serviceBusy.add(service);
         this._renderMenu();
-        this._updateOverlayAction();
+        this._updateOverlayActions();
         try {
             const ack = await this.client.cameraService(cameraId, 'restart');
+            const group = this._serviceGroup(service);
+            const label = group.map((id) => this._label(id)).join(' / ') || this._label(cameraId);
             if (ack?.accepted) {
-                this._serviceAttempted.add(cameraId);
-                this.availability.delete(cameraId);
-                this.log('system', `已重启 ${this._label(cameraId)} 相机服务，正在等待画面…`);
+                this._serviceAttempted.add(service);
+                for (const id of group) this.availability.delete(id);
+                this.log('system', `已重启 ${service}（${label}），正在等待画面…`);
                 clearTimeout(this._serviceRetryTimer);
-                // 相机服务从 restart 到重新出帧常需数秒，探测三次避免误报"仍未启动"。
                 let attempts = 0;
                 const retry = () => {
                     this._serviceRetryTimer = null;
-                    if (!this.connected || this.availability.get(cameraId) === true) return;
+                    if (!this.connected) return;
+                    if (group.every((id) => this.availability.get(id) === true)) return;
                     if (attempts++ >= 3) return;
                     this._lastProbeAt = 0;
                     this._probePromise = this._probeAll();
@@ -483,112 +501,134 @@ export class RobotCameraUI {
                 };
                 this._serviceRetryTimer = setTimeout(retry, 4000);
             } else {
-                this.log('warning', `启动 ${this._label(cameraId)} 相机服务失败：${ack?.reason || '未知原因'}`);
+                this.log('warning', `启动 ${service} 失败：${ack?.reason || '未知原因'}`);
             }
         } catch (err) {
-            this.log('error', `启动 ${this._label(cameraId)} 相机服务异常：${err?.message || err}`);
+            this.log('error', `启动 ${service} 异常：${err?.message || err}`);
         } finally {
-            this._serviceBusy.delete(cameraId);
+            this._serviceBusy.delete(service);
             this._renderMenu();
-            this._updateOverlayAction();
+            this._updateOverlayActions();
         }
     }
 
-    // ---------- 预览窗口 ----------
+    // ---------- 悬浮窗（可拖动 / 可缩放） ----------
 
-    _ensurePanel() {
-        if (this._panel) return;
-
-        const panel = document.createElement('div');
-        panel.className = 'robot-camera-panel';
-        panel.hidden = true;
+    _createWindow(cameraId) {
+        const win = document.createElement('div');
+        win.className = 'robot-camera-window';
+        const offset = this.views.size % 6;
+        win.style.left = `${Math.max(8, window.innerWidth - 380 - offset * 24)}px`;
+        win.style.top = `${80 + offset * 28}px`;
+        win.style.zIndex = String(++this._zIndex);
 
         const head = document.createElement('div');
-        head.className = 'robot-camera-head';
+        head.className = 'robot-camera-window-head';
         const title = document.createElement('span');
-        title.className = 'robot-camera-title';
-        title.textContent = '相机预览';
+        title.className = 'robot-camera-window-title';
+        title.textContent = this._label(cameraId);
         const fps = document.createElement('span');
-        fps.className = 'robot-camera-fps';
+        fps.className = 'robot-camera-window-fps';
         fps.textContent = '--';
         const close = document.createElement('button');
         close.type = 'button';
-        close.className = 'robot-camera-close';
-        close.title = '关闭预览';
+        close.className = 'robot-camera-window-close';
         close.textContent = '×';
+        close.title = '关闭该相机窗口';
+        close.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.enabled.delete(cameraId);
+            this._closeView(cameraId);
+            this._renderMenu();
+            this._updateButton();
+        });
         head.append(title, fps, close);
 
         const body = document.createElement('div');
-        body.className = 'robot-camera-body';
+        body.className = 'robot-camera-window-body';
         const img = document.createElement('img');
-        img.alt = '相机预览';
+        img.alt = this._label(cameraId);
         const overlay = document.createElement('div');
         overlay.className = 'robot-camera-overlay';
         overlay.hidden = true;
         const overlayTitle = document.createElement('strong');
         const overlayDetail = document.createElement('span');
-        const overlayAction = document.createElement('button');
-        overlayAction.type = 'button';
-        overlayAction.className = 'robot-camera-overlay-action';
-        overlayAction.hidden = true;
-        overlayAction.addEventListener('click', (event) => {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'robot-camera-overlay-action';
+        action.hidden = true;
+        action.addEventListener('click', (event) => {
             event.stopPropagation();
-            if (this.selected) this._startCameraService(this.selected);
+            this._startCameraService(cameraId);
         });
-        overlay.append(overlayTitle, overlayDetail, overlayAction);
+        overlay.append(overlayTitle, overlayDetail, action);
         body.append(img, overlay);
+        win.append(head, body);
+        document.body.appendChild(win);
 
-        panel.append(head, body);
-        document.body.appendChild(panel);
-
-        close.addEventListener('click', () => this.hide());
-        this._panel = panel;
-        this._img = img;
-        this._overlay = overlay;
-        this._overlayTitle = overlayTitle;
-        this._overlayDetail = overlayDetail;
-        this._overlayAction = overlayAction;
-        this._titleEl = title;
-        this._fpsEl = fps;
+        this._bindWindowDrag(win, head);
+        return {
+            id: cameraId, win, head, img, overlay, overlayTitle, overlayDetail, action, fpsEl: fps,
+            client: null, watchdog: null, frames: 0, fpsAt: 0
+        };
     }
 
-    _showOverlay(title, detail = '') {
-        if (!this._overlay) return;
-        this._overlayTitle.textContent = title;
-        this._overlayDetail.textContent = detail;
-        this._overlay.hidden = false;
-        this._updateOverlayAction();
+    _bindWindowDrag(win, head) {
+        let startX = 0;
+        let startY = 0;
+        let originLeft = 0;
+        let originTop = 0;
+        const onMove = (event) => {
+            win.style.left = `${Math.max(0, originLeft + event.clientX - startX)}px`;
+            win.style.top = `${Math.max(0, originTop + event.clientY - startY)}px`;
+        };
+        const onUp = () => {
+            document.removeEventListener('pointermove', onMove);
+            document.removeEventListener('pointerup', onUp);
+        };
+        head.addEventListener('pointerdown', (event) => {
+            if (event.target.closest('button')) return;
+            win.style.zIndex = String(++this._zIndex);
+            startX = event.clientX;
+            startY = event.clientY;
+            originLeft = win.offsetLeft;
+            originTop = win.offsetTop;
+            document.addEventListener('pointermove', onMove);
+            document.addEventListener('pointerup', onUp);
+            event.preventDefault();
+        });
+        win.addEventListener('pointerdown', () => {
+            win.style.zIndex = String(++this._zIndex);
+        });
     }
 
-    _hideOverlay() {
-        if (!this._overlay) return;
-        this._overlay.hidden = true;
-        if (this._overlayAction) this._overlayAction.hidden = true;
+    _showViewOverlay(cameraId, title, detail = '') {
+        const view = this.views.get(cameraId);
+        if (!view) return;
+        view.overlayTitle.textContent = title;
+        view.overlayDetail.textContent = detail;
+        view.overlay.hidden = false;
+        this._updateOverlayActions();
     }
 
-    _updateOverlayAction() {
-        if (!this._overlayAction) return;
-        const id = this.selected;
-        const busy = this._serviceBusy.has(id);
-        this._overlayAction.hidden = !this.visible || !id || this.availability.get(id) !== false;
-        this._overlayAction.disabled = busy;
-        this._overlayAction.textContent = busy
-            ? '启动中…'
-            : (this._serviceAttempted.has(id) ? '重启相机服务' : '启动相机服务');
-    }
-
-    _updatePanelTitle() {
-        if (!this._titleEl) return;
-        this._titleEl.textContent = this.selected
-            ? `相机预览 · ${this._label(this.selected)}`
-            : '相机预览';
+    _updateOverlayActions() {
+        for (const view of this.views.values()) {
+            const service = this._serviceOf(view.id);
+            const busy = this._serviceBusy.has(service);
+            view.action.hidden = this.availability.get(view.id) !== false;
+            view.action.disabled = busy;
+            view.action.textContent = busy
+                ? '启动中…'
+                : (this._serviceAttempted.has(service) ? '重启相机服务' : '启动相机服务');
+        }
     }
 
     _updateButton() {
         if (!this._button) return;
-        this._button.classList.toggle('active', this.visible);
-        this._button.setAttribute('data-checked', String(this.visible));
-        this._button.title = this.visible ? '关闭相机预览' : '预览真机相机画面';
+        const active = this.visible && this.enabled.size > 0;
+        this._button.classList.toggle('active', active);
+        this._button.setAttribute('data-checked', String(active));
+        this._button.title = active ? '关闭全部相机预览' : '预览真机相机画面';
     }
 
     _label(cameraId) {

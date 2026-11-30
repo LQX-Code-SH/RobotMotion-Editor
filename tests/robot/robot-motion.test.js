@@ -7,6 +7,7 @@ import {
     degToRad,
     handPoseFromState,
     homeTargetsFor,
+    inferJointGroup,
     normalizeJointValue,
     planClipHands,
     planHandMove,
@@ -71,6 +72,12 @@ test('selectUpperBodyTargets infers groups by name when profile has no group', (
 test('upperBodyJointNames excludes legs and hands', () => {
     assert.deepEqual(upperBodyJointNames(device),
         ['shoulder_pitch_l_joint', 'waist_yaw_joint', 'head_yaw_joint']);
+});
+
+test('inferJointGroup recognises TienKung Pro body_yaw_joint as waist', () => {
+    assert.equal(inferJointGroup('body_yaw_joint'), 'waist');
+    assert.equal(inferJointGroup('body_pitch_joint'), 'waist');
+    assert.equal(inferJointGroup('body_imu_joint'), null);
 });
 
 test('homeTargetsFor defaults to 0 and honours overrides', () => {
@@ -224,6 +231,24 @@ test('planHandMove home falls back to built-in inspire zero values', () => {
     const hands = { vendor: 'inspire', sides: { left: { jointMap: ['a', 'b'] } } };
     const plan = planHandMove({ hands, ranges: {}, startBySide: { left: [1, 1] }, home: true });
     assert.deepEqual(plan.sides.left.to, HOME_HAND_VALUES.sides.left.slice(0, 2));
+});
+
+test('planHandMove home uses brainco open-hand zero values for a 6-motor hand', () => {
+    const hands = {
+        vendor: 'brainco',
+        sides: {
+            left: { jointMap: ['a', 'b', 'c', 'd', 'e', 'f'] },
+            right: { jointMap: ['a', 'b', 'c', 'd', 'e', 'f'] }
+        }
+    };
+    const plan = planHandMove({
+        hands,
+        ranges: {},
+        startBySide: { left: [0.9, 0.8, 0.7, 0.6, 0.5, 0.4], right: [1, 1, 1, 1, 1, 1] },
+        home: true
+    });
+    assert.deepEqual(plan.sides.left.to, [0, 0, 0, 0, 0, 0], '强脑归一化 0 = 码 1 = 完全伸直');
+    assert.deepEqual(plan.sides.right.to, [0, 0, 0, 0, 0, 0]);
 });
 
 test('handPoseFromState maps normalized hand values back to joint angles', () => {

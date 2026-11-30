@@ -12,7 +12,7 @@ from models.contracts import BackendBundle
 
 def create_backends(node, args, log=print) -> BackendBundle:
     from .dex_robot import DexRobot
-    from .dex_hands import create_hands
+    from .dex_hands import AUTO_DETECT_WINDOW_S, create_hands
     from .dex_camera import CameraManager
 
     robot = DexRobot(
@@ -24,6 +24,11 @@ def create_backends(node, args, log=print) -> BackendBundle:
         release_after_s=args.release_after_s,
         logger=log,
     )
-    hands = create_hands(node, args.hand, log)
+    # auto 手型探测的启动等待窗口与可中断事件（SIGTERM 时立即退出等待）
+    hands = create_hands(
+        node, args.hand, log,
+        probe_timeout=float(getattr(args, 'hand_probe_timeout', AUTO_DETECT_WINDOW_S)),
+        stop_event=getattr(args, 'stop_event', None),
+    )
     cameras = CameraManager(node, log)
     return BackendBundle(robot, hands, cameras)

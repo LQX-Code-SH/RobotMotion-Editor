@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import json
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -131,6 +132,7 @@ class BridgeProtocolTest(unittest.TestCase):
         bridge.cameras = FakeCameras()
         bridge.clients = {}
         bridge._camera_pending = {}
+        bridge._camera_pending_lock = threading.Lock()
         bridge._camera_dropped = {}
         bridge._service_actions = {}
         bridge.send = FakeWS.send

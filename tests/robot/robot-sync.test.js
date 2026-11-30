@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
     filterSyncPose,
     hasPoseChanged,
+    missingSyncJointStates,
+    syncJointNames,
     SYNC_EPSILON
 } from '../../src/features/robot/robotSync.js';
 
@@ -43,6 +45,28 @@ test('filterSyncPose falls back to the full pose without a device profile', () =
 test('filterSyncPose tolerates empty input', () => {
     assert.deepEqual(filterSyncPose(null, device), {});
     assert.deepEqual(filterSyncPose({}, { joints: [] }), {});
+});
+
+test('syncJointNames lists only controllable upper-body joints', () => {
+    assert.deepEqual(syncJointNames(device), ['waist_yaw_joint', 'head_yaw_joint']);
+    assert.equal(syncJointNames(null), null);
+    assert.deepEqual(syncJointNames({ joints: [] }), []);
+});
+
+test('missingSyncJointStates detects absent and non-finite readings', () => {
+    const states = {
+        waist_yaw_joint: { position: 0.12 },
+        head_yaw_joint: { position: Number.NaN }
+    };
+    assert.deepEqual(
+        missingSyncJointStates(states, ['waist_yaw_joint', 'head_yaw_joint']),
+        ['head_yaw_joint']
+    );
+    assert.deepEqual(
+        missingSyncJointStates(states, ['waist_yaw_joint', 'shoulder_pitch_l_joint']),
+        ['shoulder_pitch_l_joint']
+    );
+    assert.deepEqual(missingSyncJointStates(null, ['waist_yaw_joint']), ['waist_yaw_joint']);
 });
 
 test('hasPoseChanged ignores sub-epsilon jitter and detects real changes', () => {

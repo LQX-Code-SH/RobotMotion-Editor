@@ -393,9 +393,18 @@
     "deploy": {
       "id": "tienkung_pro",
       "label": "天工 Pro",
-      "supported": false,
-      "reason": "当前 Release 仅提供 tienkung_dex 安装包，tienkung_pro 尚未打包",
-      "hand": "none"
+      "supported": true,
+      "hand": "inspire",
+      "defaults": {
+        "ROS_SETUP": "/opt/ros/humble/setup.bash",
+        "BRIDGE_HAND": "inspire",
+        "BRIDGE_SPD": 0.5,
+        "BRIDGE_CUR": 5.0,
+        "BRIDGE_MAX_SPEED": 3.0,
+        "BRIDGE_HAND_PROBE_TIMEOUT": 45,
+        "BRIDGE_RELEASE_AFTER": 5,
+        "BRIDGE_EXTRA": "--trace"
+      }
     },
     "backend": "tienkung_pro",
     "displayName": "Walker TienKung Pro",
@@ -407,7 +416,7 @@
       ],
       "trajectory": true,
       "hands": true,
-      "cameras": 0,
+      "cameras": 2,
       "estop": true,
       "legLocked": true,
       "releaseAfterS": 5

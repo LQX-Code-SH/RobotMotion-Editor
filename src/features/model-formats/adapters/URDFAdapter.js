@@ -248,6 +248,15 @@ export class URDFAdapter {
             joint.currentValue = urdfJoint.jointValue;
         }
 
+        // Preserve <mimic> metadata (urdf-loader: URDFMimicJoint.mimicJoint/multiplier/offset)。
+        // 幽灵层等手动写关节的路径拿不到 urdf-loader 的 mimicJoints 联动，
+        // 必须靠这三个字段自行带动远端指节（brainco/因时手的 *_distal|dip_joint）。
+        if (urdfJoint.mimicJoint) {
+            joint.mimicJoint = urdfJoint.mimicJoint;
+            joint.multiplier = Number(urdfJoint.multiplier) || 1;
+            joint.offset = Number(urdfJoint.offset) || 0;
+        }
+
         return joint;
     }
 

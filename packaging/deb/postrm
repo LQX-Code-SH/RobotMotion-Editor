@@ -7,6 +7,10 @@ systemctl daemon-reload >/dev/null 2>&1 || true
 if [ "$1" = "purge" ]; then
     rm -rf /opt/robot-editor 2>/dev/null || true
     rm -rf /var/www/robot-editor 2>/dev/null || true
+    rm -rf /usr/share/robot-editor/firmwares 2>/dev/null || true
+    rm -f /usr/share/robot-editor/bridge.conf.template 2>/dev/null || true
+    rmdir /usr/share/robot-editor 2>/dev/null || true
+    rm -f /etc/robot-editor/model 2>/dev/null || true
 fi
 
 exit 0

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'fs';
+import { readFileSync, mkdtempSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { tmpdir } from 'os';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -64,5 +66,43 @@ test('固件端口来自 profile 且默认端口来自 Dex', () => {
             camera: bridge.cameraPort,
             beacon: bridge.beaconPort,
         });
+    }
+});
+
+test('固件默认配置完整且来自 profile', () => {
+    const required = [
+        'ROS_SETUP', 'BRIDGE_HAND', 'BRIDGE_SPD', 'BRIDGE_CUR',
+        'BRIDGE_MAX_SPEED', 'BRIDGE_HAND_PROBE_TIMEOUT',
+        'BRIDGE_RELEASE_AFTER', 'BRIDGE_EXTRA',
+    ];
+    for (const model of MODELS) {
+        const deploy = loadProfile(model).bridge.deploy;
+        const firmware = manifest.firmwares.find(f => f.model === model);
+        assert.deepEqual(firmware.defaults, {
+            ...deploy.defaults,
+            BRIDGE_HAND: deploy.hand,
+        });
+        for (const key of required) {
+            assert.ok(firmware.defaults[key] !== undefined, `${model} 缺少 ${key}`);
+        }
+    }
+});
+
+test('生成脚本按机型产出 bridge.default 与 index.tsv', () => {
+    const out = mkdtempSync(join(tmpdir(), 'robot-editor-defaults-'));
+    execFileSync('python3', [
+        join(ROOT, 'scripts', 'generate-bridge-defaults.py'),
+        join(ROOT, 'bridge', 'deploy', 'manifest.json'),
+        out,
+    ]);
+
+    const index = readFileSync(join(out, 'index.tsv'), 'utf-8').trim().split('\n');
+    assert.equal(index.length, manifest.firmwares.length);
+    for (const firmware of manifest.firmwares) {
+        assert.ok(index.includes(`${firmware.id}\t${firmware.model}`));
+        const body = readFileSync(join(out, firmware.id, 'bridge.default'), 'utf-8');
+        assert.ok(body.includes(`BRIDGE_MODEL=${firmware.model}`));
+        assert.ok(body.includes(`BRIDGE_HAND=${firmware.defaults.BRIDGE_HAND}`));
+        assert.ok(body.includes(`WS_PORT=${firmware.ports.control}`));
     }
 });

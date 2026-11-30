@@ -2,8 +2,11 @@
 
 > 目标：在现有 TienKung Dex 已打通的基础上，以最小代码改动接入 TienKung Pro / Walker S2 / Walker C1，并保证现有功能零回归。
 >
-> 状态：阶段 0/1 已实施并回归通过；机型适配已按 `bridge/dex/models/<机型>/` 分目录整理，
-> Pro / S2 / C1 后端骨架与映射表已离线备好（待真机核对）。阶段 2~4 的真机验证与打包拆分待上机依次进行。
+> 状态：阶段 0/1 已实施并回归通过；机型适配已按 `bridge/dex/models/<机型>/` 分目录整理。
+> TienKung Pro 已在本机（Ubuntu 22.04 / Humble / `ROS_DOMAIN_ID=0`）完成真机核对，
+> 控制/状态、灵巧手、头部相机（RGB/深度）、关节面板（每手仅 6 个主动自由度）与 `.deb`
+> 安装包均已打通；腰/背相机因跨机 DDS 大帧分片重组失败，已从前端下架（链路修复后再恢复）。
+> S2 / C1 仍为离线骨架，待真机验证。
 
 ## 1. 背景与现状
 
@@ -38,7 +41,7 @@ bridge/dex/
   models/
     __init__.py              # 机型注册表 model → 目录；bootstrap() 注入 sys.path
     tienkung_dex/            # Dex（已打通）：joint_map / dex_robot / dex_hands / dex_camera / backend.py
-    tienkung_pro/            # Pro（骨架已备）：joint_map / pro_robot / pro_hands / backend.py
+    tienkung_pro/            # Pro（已适配）：joint_map / pro_robot / pro_hands / pro_camera / backend.py
     walker_s2/               # S2（骨架已备）：joint_map / backend.py（含 PGC 夹爪）
     walker_c1/               # C1（骨架已备）：joint_map / backend.py
     _walker_common/          # Walker 家族共享 walker_robot / walker_hands
@@ -228,7 +231,7 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 | 类型名 | 机型 | 通道 | 单位 / 协议 | jointMap 来源 |
 |---|---|---|---|---|
 | `inspire-13-code` | Dex | 13 | 0.1° 角码，逐通道上下限（`INSPIRE_CHANNELS`） | `hands_joint_map('inspire')` |
-| `brainco-6-raw` | Dex | 6 | 1~1000 电机码 | `hands_joint_map('brainco')` |
+| `brainco-6-raw` | Dex | 6 | 1~1000 电机码（0 为合法反馈=全伸） | `hands_joint_map('brainco')` |
 | `pro-6-norm` | Pro | 6 | `JointState` 归一化 0..1 | Pro 侧 6 关节名 |
 | `walker-6-mcp` | S2 / C1 | 6 | `JointCommand`，短名 | `left_thumb_swing` 等压缩通道 |
 | `pgc-gripper` | S2 | 1 | `GripCmd` 行程标量 | 单元素（复用现有数组路径） |
@@ -268,6 +271,53 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 - **夹爪 `pgc-gripper` 无需专门的标量分支**（实施中修正了原判断）：`jointMap` 为单元素时，现有数组路径把单值 0..1 按夹爪关节 lower/upper 映射为开合角，语义正确。桥接侧 `backend.py` 的 `_GripperHands` 负责把归一化值转成 `GripCmd`。已加单测 `pgc-gripper single channel uses the existing array path` 固化此约定
 
 **校验时机**：握手（防错配）→ 预览变体切换（重校验）→ 下发前（通道数一致性，见 `RobotConnectionUI.js:474-488`）。
+
+### 4.2.2 强脑手（BrainCo Revo2）真机适配口径（2026-11-25）
+
+真机已从因时 RH56 换成强脑 Revo2，实测接口与口径：
+
+| 项 | 值 |
+|---|---|
+| 驱动节点 | `/brinco_hand/{left,right}_hand`（注意厂商拼写是 brinco） |
+| 指令 | `/left_hand/set_motor_multi`、`/right_hand/set_motor_multi`（`brainco_hand_msgs/msg/SetMotorMulti`，mode=1 位置） |
+| 反馈 | `/left_hand/motor_status`、`/right_hand/motor_status`（`MotorStatus.positions`，约 30Hz，QoS RELIABLE/VOLATILE） |
+| 通道顺序 | `thumb_flex / thumb_rotate / index / middle / ring / pinky` |
+| 指令域 | 1~1000（1=完全伸直，1000=完全弯曲） |
+| 反馈域 | 0~1000；**0 是合法全伸**，**65535 是空闲/忙无效帧** |
+| 服务 | 同名 `set_motor_multi` srv 与 `get_device_info` srv；桥接走 msg 话题 |
+
+桥接侧适配要点（`bridge/dex/models/tienkung_dex/dex_hands.py`）：
+
+1. **auto 探测按 ROS 图判断**：真机同时安装 `inspire_hand_msgs` 与 `brainco_hand_msgs`，"包能 import"不能区分手型。`detect_hand_vendor()` 以指令话题的**订阅者数量**为准（订阅者就是驱动进程），探测不到才回退到包探测。
+2. **反馈解析必须走 `_to_list`**：驱动用 numpy 构造消息时 `positions` 是 ndarray，`value or []` 会抛 "truth value of an array is ambiguous"，回调被静默吞掉、状态永远停在初值（真机实测复现）。0 保留、>1000 视为无效并保留上一有效值。
+3. **未收到反馈时也返回完整通道数**（6 / 13），避免前端按 1 个通道换算。
+4. **显式 `--hand brainco` 初始化失败只降级手部**，不阻断上肢与相机。
+
+默认配置（真机现状，换手后必须同步）：
+
+- `robot/walker-tienkung-dex/profile.json`：`assets.urdf` 与 `assets.variants[brainco].default` 指向 brainco；`bridge.deploy.hand = "brainco"`。
+- `packaging/robot-editor.conf`：`BRIDGE_HAND=brainco`（安装后落 `/etc/robot-editor/bridge.conf`）。
+- `bridge/deploy/manifest.json` 由 profile 生成，`tienkung_dex.config.BRIDGE_HAND` 自动跟随。
+
+前端自动对齐：`validateEndEffector()` 发现真机 `hands.type` 不在预览变体清单时，调用 `RobotCatalogUI.selectByEndEffectorType()` 切到同机型的匹配变体（`pickEndEffectorEntry()` 优先同 model），切换后重新校验；找不到匹配才保持"禁用手部、上肢可用"。手部关节（含 URDF mimic 的 distal/dip）不再参与 `validateJointMatch()`，避免假告警。
+
+**启动期自动识别（无感换手）**
+
+换手必须关机，因此手型只在启动阶段判定一次，不做运行期巡检/热切换：
+
+1. `BRIDGE_HAND=auto`（出厂默认）：`detect_hand_vendor()` 立即探测一次，未命中则每 0.5s 重试，
+   总窗口 `--hand-probe-timeout`（默认 45s）。真机实测手部驱动比桥接晚约 21s 起来
+   （`hand_dispatch.launch.py` 11:44:10 → `brainco_hand` 11:44:26，桥接 11:44:05），窗口有 2 倍余量。
+2. 命中即建；超时则 `NoHands`（手部禁用、上肢与相机照常），**不再回退到"消息包可导入"探测**
+   ——两套包常同时安装，那种回退必然偏向 BrainCo，换手后会静默用错协议。
+3. 两套消息包都没装（无手机型）时直接跳过探测，不白等窗口。
+4. 等待用 `threading.Event` 实现，SIGTERM 立即打断，避免 `robot-editor stop/restart` 卡到
+   systemd `TimeoutStopSec`。
+5. 显式 `--hand brainco|inspire` 为锁定值，不探测不等待（自动识别异常时保底）。
+
+代价：开机后等待窗口内控制端口尚未监听，此时网页点"连接"会被拒；前端会提示"桥接可能仍在启动"。
+正常 `restart`（驱动已在）约 2s 命中，无感。`robot-editor.service` 增加
+`After/Wants=humanoid-launch.service`，只减少等待、不替代探测窗口。
 
 ### 4.3 阶段 2 — 接 TienKung Pro 验证
 
@@ -360,13 +410,37 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 **待真机阶段执行的验证**：
 
 - [ ] 桥接在缺少 profile.json 时仍能启动（回退生效）
-- [ ] 末端错配测试：预览选 inspire / 真机报 `brainco-6-raw` 时手部 UI 被禁用，上肢仍可下发
-- [ ] 类型区分测试：同为 6 通道的 `pro-6-norm` 与 `walker-6-mcp` 走不同 jointMap，不串用
+- [x] 末端错配自动对齐：预览选 inspire / 真机报 `brainco-6-raw` 时自动切到 brainco 变体并恢复手部控制（`pickEndEffectorEntry` 单测）
+- [x] 强脑手反馈解析（2026-11-25 真机只读）：`/right_hand/motor_status` 30Hz、`positions=[400,400,50,49,50,50]` → 归一化 `[0.399,0.399,0.049,...]`、`ageMs` 正常；离线单测覆盖 0 / 65535 / numpy ndarray
+- [x] `--hand auto` 图探测：真机同时装两套消息包时命中 `brainco-6-raw`
+- [x] auto 启动窗口：驱动已在时约 2s 命中（真机实测 `订阅者 [1, 1] → BrainCo`）；超时返回 `NoHands`；SIGTERM 可立即打断等待（单测覆盖）
+- [ ] 整机重启实测：确认 45s 窗口覆盖手部驱动真实就绪时间（当前实测差值约 21s）
+- [ ] 换手后历史 clip 播放：应出现“手部轨道与当前手型不匹配，手部将被跳过”的确认告警
+- [x] 类型区分：`pro-6-norm` 与 `walker-6-mcp` 走不同 jointMap（代码路径隔离，welcome/hands.type 分发）
 - [ ] 夹爪实测：S2 `--hand gripper` → welcome `pgc-gripper` → `GripCmd` 话题与开合行程正确
-- [ ] 通道顺序测试：逐通道微动，确认 `jointMap` 顺序与真机手指一一对应
-- [ ] 真机联调（阶段 2 起）：微动核对关节映射 → 使能 → joint_targets → play_trajectory → estop → 相机 → 手（含夹爪）
+- [ ] 通道顺序测试：逐通道微动，确认 `jointMap` 顺序与真机手指一一对应（强脑手建议先小步 0.05 归一化逐指验证）
+- [x] Pro 关节面板（2026-11-26）：每手仅显示 6 个主动关节，URDF `<mimic>` 随动关节
+  （`*_thumb_3/4_joint`、`*_index_2_joint` 等）由 `isPassiveHandJoint` 按 mimic 元数据过滤
+- [x] Pro spd 单位口径（2026-11-26 真机核对）：`pos`=rad、`spd`=rad/s、`cur`=A，
+  与 Dex 一致；`joint_map.py` 旧注释中的 rpm 已更正
+- [ ] 真机联调收尾：微动核对 `elbow_yaw_l/r_joint` 与关节限位（来自 ubt_sim）→ 腰部控制（需停用运控）
+  → 相机 → 手；急停与自动失能已实测
+- [ ] 腰/背相机恢复：跨机 DDS 大帧（约 2.7 MB）分片重组失败，当前从前端下架；
+  恢复方向为在 Orin 侧压缩后再发，避免大帧跨机分片
 
-真机微动不可跳过：现有 `models/tienkung_dex/joint_map.py:11-12` 的 `elbow_yaw_l_joint` ↔ SDK id 15 映射至今标注"属推断，需真机微动核对"；各新机型骨架的 topic/消息字段/限位均标注了待核对项，上机时按标注逐项确认即可。
+真机微动不可跳过：`models/tienkung_dex/joint_map.py:11-12` 与
+`models/tienkung_pro/joint_map.py` 的 `elbow_yaw_l/r_joint` ↔ SDK id 15 映射仍标注"属推断，需真机微动核对"；
+关节限位来自 ubt_sim，需与真机实测行程比对。其余 topic/消息字段已完成真机核对（见 pro_robot.py 头部）。
+
+### 6.1 Pro 机型部署待办（2026-11-26，dex 真机已验证）
+
+当前 dex 已落地“机型指针 + 包内机型默认 + 现场 conffile 覆盖”，以下事项留到 Pro 真机核对：
+
+- [ ] 核对 `ROS_SETUP`：当前 `robot/walker-tienkung-pro/profile.json` 的 `bridge.deploy.defaults` 只写 `/opt/ros/humble/setup.bash`；确认是否还需追加 `~/xos/setup.bash` 或其它工作空间。确认后更新 profile 并重新生成 manifest/deb。
+- [ ] 用新包在 Pro 上验证安装迁移：`/etc/robot-editor/model` 应为 `tienkung_pro`，`robot-editor effective` 应显示 `walker-tienkung-pro` / `BRIDGE_HAND=inspire` / `BRIDGE_SPD=0.5` / `BRIDGE_CUR=5.0`。
+- [ ] 验证 `sudo robot-editor set-model tienkung_dex|tienkung_pro` 双向切换：重启后机型、手型与默认参数正确，现场 override 不丢失。
+- [ ] 验证 `sudo robot-editor config unpin <KEY>` 与 `config reset`：备份文件正常生成，指定项恢复跟随机型默认，不误伤其它现场调参。
+- [ ] 管理器 GUI 端口路径：确认重装不会把 GUI 默认端口写回并覆盖 Pro 现场端口；若需要，改为先从远端读取当前生效端口。
 
 ## 7. 参考路径
 
@@ -378,7 +452,7 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 | Dex 周期发布/急停模板 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/dex_robot.py:43-56,129-180` |
 | Dex 手型工厂 + 单位换算 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/dex_hands.py:31-53,125-141,329-337` |
 | Dex 手型 → URDF 映射 | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/joint_map.py:114-140`（顺序敏感） |
-| Pro 后端骨架 | `/data/work/robot_viewer/bridge/dex/models/tienkung_pro/` |
+| Pro 后端（已适配） | `bridge/dex/models/tienkung_pro/` |
 | Walker 共享后端 | `/data/work/robot_viewer/bridge/dex/models/_walker_common/` |
 | S2 夹爪实现 | `/data/work/robot_viewer/bridge/dex/models/walker_s2/backend.py` |
 | Pro 关节 ID（离线源） | `/home/liu/work/UBTECH-IL-LAB/ubt_sim/teleoperation/control/tienkung_pro/constants.py:7-35` |

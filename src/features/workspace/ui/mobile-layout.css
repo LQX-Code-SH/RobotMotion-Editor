@@ -309,12 +309,6 @@
         display: none;
     }
 
-    #copyright-watermark {
-        bottom: max(5px, env(safe-area-inset-bottom));
-        width: calc(100% - 24px);
-        font-size: 9px;
-    }
-
     #hover-info {
         max-width: calc(100% - 24px);
     }

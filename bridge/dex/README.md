@@ -139,22 +139,29 @@ SDK 关节与 URDF 命名不同，映射表见 [`models/tienkung_dex/joint_map.p
 
 ## 相机
 
-| 相机 ID | 话题（BEST_EFFORT） |
-|---|---|
-| `head` | `/ob_camera_head/color/image_raw` |
-| `waist` | `/ob_camera_waist/color/image_raw` |
-| `wrist_left` | `/ob_camera_wrist_left/color/image_raw` |
-| `wrist_right` | `/ob_camera_wrist_right/color/image_raw` |
+| 相机 ID | 话题（BEST_EFFORT） | 类型 |
+|---|---|---|
+| `head` | `/ob_camera_head/color/image_raw`（优先 `/compressed`） | 彩色 |
+| `head_depth` | `/ob_camera_head/depth/image_raw` | 深度 |
+| `waist` | `/ob_camera_waist/color/image_raw`（优先 `/compressed`） | 彩色 |
+| `waist_depth` | `/ob_camera_waist/depth/image_raw` | 深度 |
+| `wrist_left` | `/ob_camera_wrist_left/color/image_raw`（优先 `/compressed`） | 彩色 |
+| `wrist_right` | `/ob_camera_wrist_right/color/image_raw`（优先 `/compressed`） | 彩色 |
 
-按需订阅：网页请求某路时才创建订阅，全部取消后销毁；帧经 cv2 转 JPEG（质量 70，
-宽度上限 640）后 base64 推送，默认 10fps。
+彩色流优先订阅 `<topic>/compressed`：存在压缩发布端时使用压缩流，没有则保持 raw；
+深度流当前只有 raw。已是 JPEG 且宽度 ≤640 时直接透传，否则经 cv2 缩放并转 JPEG
+（质量 70，宽度上限 640）后 base64 推送。按需订阅：网页请求某路时才创建订阅。
+默认 10fps；网页确认实际走 compressed 后自动提升到 20fps，raw 保持 10fps。
 
 推流链路的隔离与保护（避免预览拖垮关节控制）：
 
 - 相机订阅挂在**独立可重入回调组**，由 `MultiThreadedExecutor(3)` 与 50Hz `/arm/cmd`
-  定时器并行执行——单帧解码/编码再慢也不会推迟关节命令；
-- 相机回调内任何异常只丢弃该帧并记日志，不会冲出 `spin()` 造成"WebSocket 还活着、
-  ROS 回调全停"的假死；
+  定时器并行执行；ROS 回调只做数据拷贝和入队，解码/缩放/JPEG 编码在**每路相机独立
+  worker 线程**完成，慢编码不再占用执行器线程；
+- 每路 worker 的队列只保留最新一帧，worker 忙不过来时丢弃旧帧而不追帧；丢帧数在
+  `camera_list` 的 `workerDropped` 字段及关闭日志中可见；
+- 相机回调/worker 内任何异常只丢弃该帧并记日志，不会冲出 `spin()` 造成"WebSocket
+  还活着、ROS 回调全停"的假死；
 - 帧推送有背压：同一连接上一帧未发完就丢弃本帧（预览只关心最新画面），
   避免弱网时任务堆积；
 - 建订阅时的图发现等待（最长 0.6s）在锁外进行，不阻塞回调线程。
@@ -199,4 +206,4 @@ SDK 关节与 URDF 命名不同，映射表见 [`models/tienkung_dex/joint_map.p
 - 腿部无法通过 SDK 直控，只能经 `/hric/robot/cmd_vel` 行走（遥控器需切策略 + E 上拨）
 - 关节状态回传约 12Hz（真机实测），网页端视口同步存在该延迟
 - 急停无软件命令话题，仅监测 `/power/board/key_status` 并在激活时停止下发
-- 相机深度流（`depth/image_raw`）当前未推送到网页端，仅彩色 JPEG
+- 深度流只有 raw，按 4000mm 裁剪转灰度 JPEG 仅供预览，不参与测量或控制

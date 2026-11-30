@@ -8,8 +8,8 @@ Documentation=file:/usr/share/doc/robot-editor/USAGE.md
 # 表现为节点不在 ROS 图里、网页相机黑屏、关节状态全空。network-online.target
 # 不保证业务网卡已有 IP；NetworkManager-wait-online 在部分机器上被 mask，
 # 因此不再依赖它，改由下面的默认路由检查和桥接内部等待共同兜底。
-After=network-online.target nginx.service
-Wants=network-online.target nginx.service
+After=network-online.target nginx.service humanoid-launch.service
+Wants=network-online.target nginx.service humanoid-launch.service
 # systemd >= 249：停止本单元时同步停止 nginx（restart 不影响 nginx）
 PropagatesStopTo=nginx.service
 

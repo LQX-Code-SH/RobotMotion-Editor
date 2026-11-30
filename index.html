@@ -4,9 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
-    <title>Robot Viewer</title>
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-    <link rel="alternate icon" href="./favicon.svg">
+    <title>Robot Editor</title>
+    <link rel="icon" type="image/png" href="./docs/logo.png">
+    <link rel="alternate icon" type="image/png" href="./docs/logo.png">
     <!-- Blocking script: Set theme before rendering any content -->
     <script>
         (function() {
@@ -3486,23 +3486,6 @@
             font-family: monospace;
         }
 
-        #copyright-watermark {
-            position: fixed;
-            bottom: 5px;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: 10px;
-            color: var(--text-tertiary);
-            opacity: 0.5;
-            z-index: 999;
-            pointer-events: none;
-            user-select: none;
-            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-            letter-spacing: 0.3px;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-            text-align: center;
-        }
-
         #bottom-help-bar {
             position: fixed;
             bottom: 20px;
@@ -3530,11 +3513,6 @@
         body.animation-editor-open #bottom-help-bar {
             bottom: -48px;
             z-index: 1;
-            opacity: 0;
-            visibility: hidden;
-        }
-
-        body.animation-editor-open #copyright-watermark {
             opacity: 0;
             visibility: hidden;
         }
@@ -3876,6 +3854,87 @@
             background: rgba(10, 132, 255, 0.35);
         }
 
+        .robot-camera-window {
+            position: fixed;
+            width: 360px;
+            height: 260px;
+            min-width: 220px;
+            min-height: 160px;
+            max-width: 90vw;
+            max-height: 80vh;
+            resize: both;
+            overflow: hidden;
+            z-index: 1300;
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px) saturate(150%);
+            -webkit-backdrop-filter: blur(20px) saturate(150%);
+            border: 0.5px solid var(--glass-border);
+            border-radius: 12px;
+            box-shadow: var(--glass-shadow);
+            color: var(--text-primary);
+        }
+
+        .robot-camera-window-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            height: 28px;
+            padding: 0 8px;
+            cursor: move;
+            user-select: none;
+            font-size: 12px;
+            background: rgba(255, 255, 255, 0.05);
+        }
+
+        .robot-camera-window-title {
+            flex: 1;
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .robot-camera-window-fps {
+            font-size: 10px;
+            color: var(--text-tertiary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .robot-camera-window-close {
+            padding: 0 2px;
+            border: 0;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 15px;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        .robot-camera-window-close:hover {
+            color: #ff453a;
+        }
+
+        .robot-camera-window-body {
+            position: relative;
+            height: calc(100% - 28px);
+            background: #000;
+            line-height: 0;
+        }
+
+        .robot-camera-window-body img {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .camera-menu-check {
+            display: inline-block;
+            width: 12px;
+            color: var(--accent);
+            text-align: center;
+        }
+
         .robot-camera-panel {
             position: fixed;
             right: 16px;
@@ -4196,7 +4255,7 @@
 
             <div id="floating-help-panel" class="floating-panel" style="display: none;">
                 <div class="floating-panel-header">
-                    <span data-i18n="helpTitle">Robot Viewer v1.0.0</span>
+                    <span data-i18n="helpTitle">Robot Editor v1.0.0</span>
                     <button class="panel-close-btn" data-panel="floating-help-panel">✕</button>
                 </div>
                 <div class="floating-panel-content">
@@ -4365,9 +4424,6 @@
             <span class="bottom-help-key" data-i18n="dragFile"></span>
             <span data-i18n="loadModel"></span>
         </div>
-    </div>
-
-    <div id="copyright-watermark" data-i18n="copyright">
     </div>
 
     <div id="ee-hud" class="ee-hud" hidden>

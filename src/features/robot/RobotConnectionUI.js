@@ -3,14 +3,18 @@ import { RobotCameraUI } from './RobotCameraUI.js';
 import {
     filterSyncPose,
     hasPoseChanged,
+    missingSyncJointStates,
+    syncJointNames,
     HAND_STREAM_INTERVAL_MS,
     HAND_SYNC_EPSILON,
     SYNC_SEND_INTERVAL_MS
 } from './robotSync.js';
 import {
     BRIDGE_RAMP_RAD_S,
+    HAND_JOINT_GROUP,
     HAND_MIN_DURATION_MS,
     HAND_SEND_HZ,
+    HOME_JOINT_VALUES_BY_MODEL,
     MOTION_DONE_MARGIN_MS,
     TELEMETRY_MAX_AGE_MS,
     TRAJECTORY_FPS,
@@ -18,6 +22,8 @@ import {
     degToRad,
     handPoseFromState,
     homeTargetsFor,
+    inferJointGroup,
+    isUpperBodyGroup,
     planClipHands,
     planHandMove,
     planHandRamp,
@@ -57,13 +63,18 @@ export class RobotConnectionUI {
         animationWorkspace,
         sceneManager,
         endEffectorIKControls = null,
-        robotGhost = null
+        robotGhost = null,
+        onEndEffectorMismatch = null
     }) {
         this.poseController = poseController;
         this.animationWorkspace = animationWorkspace;
         this.sceneManager = sceneManager;
         this.endEffectorIKControls = endEffectorIKControls;
         this.robotGhost = robotGhost;
+        // (type, model) => Promise<boolean>：真机末端与预览变体不匹配时，
+        // 由外部（机型选择器）尝试切换到匹配的预览模型。
+        this.onEndEffectorMismatch = onEndEffectorMismatch;
+        this._autoAligningEndEffector = false;
         this.ghostVisible = true;
         this.onDeviceChange = null;   // (device|null) 连接建立/断开时通知外部（如部署面板同步端口）
 
@@ -76,6 +87,7 @@ export class RobotConnectionUI {
         this.syncControlEnabled = false; // 视口操作 -> 真机同步控制
         this._syncTimer = null;
         this._lastSentPose = null;
+        this._syncEnableToken = 0;       // 等待遥测期间取消开启同步的令牌
         this._syncSuspended = false;     // 轨迹执行期间暂停下发
         this._syncRejectedAt = 0;
         this._retryAt = 0;               // 使能/模式自动重试的限频时间戳
@@ -267,8 +279,11 @@ export class RobotConnectionUI {
     /**
      * 视口操作 -> 真机同步控制。
      * 开启后视口里拖动关节 / 末端 IK 会按 50Hz 节流下发 follow 目标（手指 20Hz）。
+     *
+     * 开启前必须等真机遥测覆盖全部上肢关节，并先把真机姿态读进模型；
+     * 否则 getPose() 的 0 兜底会在首帧全量下发时把未同步关节当成 0 目标。
      */
-    setSyncControl(enabled, { silent = false, release = true } = {}) {
+    async setSyncControl(enabled, { silent = false, release = true } = {}) {
         const next = Boolean(enabled);
         const toggle = document.getElementById('robot-sync-control-toggle');
 
@@ -286,6 +301,28 @@ export class RobotConnectionUI {
         if (next === this.syncControlEnabled) {
             if (toggle) toggle.checked = next;
             return;
+        }
+
+        if (next) {
+            const token = ++this._syncEnableToken;
+            const result = await this._waitForSyncTelemetry();
+            if (token !== this._syncEnableToken || !this.client.connected || !this.device) {
+                if (toggle) toggle.checked = this.syncControlEnabled;
+                return;
+            }
+            if (!result.ready) {
+                if (toggle) toggle.checked = false;
+                const detail = result.missing?.length
+                    ? `（缺 ${result.missing.length} 个关节：${result.missing.slice(0, 4).join(', ')}${result.missing.length > 4 ? ' …' : ''}）`
+                    : '';
+                this.appendLog('error', `真机遥测尚未就绪${detail}，已拒绝开启同步控制；请等「已读取真机姿态」后再试。`);
+                this._updateReadPoseButton();
+                return;
+            }
+            // 全量下发仍保留用于 50Hz 保持，但值必须来自刚读到的真机姿态
+            this.syncPoseFromRobot({ auto: true });
+        } else {
+            this._syncEnableToken += 1;
         }
 
         this.syncControlEnabled = next;
@@ -580,8 +617,16 @@ export class RobotConnectionUI {
                 await this._connectDirect(address);
             }
         } catch (err) {
-            this._setState('error', err.message);
-            this.appendLog('error', `连接失败：${err.message}`);
+            const message = err?.message || String(err);
+            this._setState('error', message);
+            this.appendLog('error', `连接失败：${message}`);
+            // 开机时 auto 手型探测会等待手部驱动就绪（--hand-probe-timeout，默认 45s），
+            // 这段时间 WebSocket 端口尚未监听，连接会被拒；提示用户稍后重试。
+            if (/refused|econnrefused|timed out|timeout/i.test(message)) {
+                this.appendLog('warning',
+                    '桥接可能仍在启动：auto 手型探测会等待手部驱动就绪（最长 45s）。'
+                    + '请稍后重试；若持续失败请检查机器人服务状态（robot-editor status）。');
+            }
         }
     }
 
@@ -661,6 +706,10 @@ export class RobotConnectionUI {
     /** 由机型选择器通知：当前预览机型支持的末端协议类型清单。 */
     setExpectedEndEffector(types) {
         this.expectedEndEffectorTypes = Array.isArray(types) && types.length ? types : null;
+        // 已连接时立刻重校验：手动切换机型变体（如因时 → 强脑）后，
+        // 手部能否恢复必须在本次切换就生效，不能等下次连接
+        // （否则上一次的不匹配状态会一直残留，手部被误禁用）。
+        if (this.client?.connected && this.device) this.validateEndEffector();
     }
 
     /**
@@ -670,18 +719,53 @@ export class RobotConnectionUI {
      * - 真机 type 在清单内 → 通过
      * - 不匹配 → 禁用手部控制，但上肢仍可用
      */
-    validateEndEffector() {
+    validateEndEffector({ autoAlign = false } = {}) {
         const type = this.device?.hands?.type;
         const allowed = this.expectedEndEffectorTypes;
+        const wasMismatch = this._endEffectorMismatch === true;
         // 每次校验先重置；旧档案/mock/无末端都视为通过（保持向后兼容）
         this._endEffectorMismatch = false;
         if (!type || type === 'none' || type.startsWith('mock-')) return true;
         if (!allowed) return true;   // 旧机型档案无声明，不阻断
-        if (allowed.includes(type)) return true;
+        if (allowed.includes(type)) {
+            if (wasMismatch) {
+                this.appendLog('system', `预览末端已与真机匹配（${type}），手部控制恢复可用。`);
+            }
+            return true;
+        }
         this._endEffectorMismatch = true;
         this.appendLog('warning',
             `真机末端（${type}）与当前预览机型支持的末端不匹配，已禁用手部控制；上肢关节不受影响。`);
+        // 仅在连接握手时自动对齐（换手后页面仍停在旧变体是最常见原因）；
+        // 用户手动切到不匹配变体时只告警，不强行切回，尊重显式选择。
+        if (autoAlign) this._tryAutoAlignEndEffector(type);
         return false;
+    }
+
+    /**
+     * 真机末端与预览变体不匹配时，请外部把预览切到匹配变体。
+     *
+     * 只在能匹配到变体时切换；切换完成后重新校验，手部控制随即可用。
+     * 全程不阻断上肢控制，失败仅提示用户手动选择。
+     */
+    async _tryAutoAlignEndEffector(type) {
+        if (!this.onEndEffectorMismatch || this._autoAligningEndEffector) return;
+        this._autoAligningEndEffector = true;
+        try {
+            const switched = await this.onEndEffectorMismatch(type, this.device?.model || null);
+            if (!switched) {
+                this.appendLog('warning',
+                    `未找到与真机末端（${type}）匹配的预览变体，请在左上角机型下拉中手动选择。`);
+                return;
+            }
+            this.appendLog('system',
+                `已自动切换预览末端为真机实装类型（${type}），手部控制恢复可用。`);
+            if (this.client?.connected) this.validateEndEffector();
+        } catch (err) {
+            this.appendLog('warning', `自动切换预览末端失败：${err?.message || err}`);
+        } finally {
+            this._autoAligningEndEffector = false;
+        }
     }
 
     _onConnected(welcome, url) {
@@ -689,8 +773,15 @@ export class RobotConnectionUI {
         this.onDeviceChange?.(welcome);
         this.appendLog('system', `连接成功：${welcome.displayName || welcome.name}-${welcome.id}`
             + `（${welcome.model}，${welcome.joints?.length || 0} 关节，适配器：${welcome.adapter}）`);
+        const handInfo = welcome.hands;
+        if (handInfo && handInfo.type && handInfo.type !== 'none') {
+            this.appendLog('system', `末端手：${handInfo.vendor}（${handInfo.type}，`
+                + `${handInfo.unit || 'norm-0to1'}，`
+                + `左 ${handInfo.sides?.left?.count || 0} / 右 ${handInfo.sides?.right?.count || 0} 通道）`);
+        }
         this.validateJointMatch();
-        this.validateEndEffector();
+        // 连接握手时允许自动切到与真机末端匹配的预览变体
+        this.validateEndEffector({ autoAlign: true });
         this.cameraUI?.setConnected(true, welcome.cameras);
         this._updateHomeInfo();
         // 面板不再提供使能按钮：连接后自动使能，失败只告警不阻断连接
@@ -706,30 +797,25 @@ export class RobotConnectionUI {
      */
     async _autoSyncPoseOnce() {
         const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
-        const deadline = Date.now() + 3000;
-        while (Date.now() < deadline) {
-            if (!this.client.connected || !this.device) return;
-            if (this.syncControlEnabled) return;
-            if (this.lastJointStates && Object.keys(this.lastJointStates).length) {
-                const hands = this.client.status?.hands;
-                const handsReady = !expectHands
-                    || ((hands?.left?.values?.length || 0) > 0
-                        && (hands?.right?.values?.length || 0) > 0);
-                if (handsReady) {
-                    this.syncPoseFromRobot();
-                    return;
-                }
-            }
-            await new Promise(resolve => setTimeout(resolve, 100));
+        const result = await this._waitForSyncTelemetry();
+        if (!this.client.connected || !this.device || this.syncControlEnabled) return;
+
+        if (result.ready) {
+            this.syncPoseFromRobot();
+            return;
         }
-        if (this.lastJointStates && Object.keys(this.lastJointStates).length) {
+        // 身体关节齐全但手状态迟到：仍同步身体，手部保持内置默认并给出告警。
+        if (!result.missing?.length && this.lastJointStates && Object.keys(this.lastJointStates).length) {
             this.syncPoseFromRobot();
             if (expectHands) {
                 this.appendLog('warning', '3s 内未收到手部状态，本次读取只同步了身体关节。');
             }
             return;
         }
-        this.appendLog('warning', '连接成功但 3s 内未收到真机遥测，已跳过自动读取姿态。');
+        const detail = result.missing?.length
+            ? `（缺 ${result.missing.length} 个关节：${result.missing.slice(0, 4).join(', ')}${result.missing.length > 4 ? ' …' : ''}）`
+            : '';
+        this.appendLog('warning', `连接成功但 3s 内真机遥测不完整${detail}，已跳过自动读取姿态。`);
     }
 
     async _autoEnable() {
@@ -816,11 +902,20 @@ export class RobotConnectionUI {
         `;
     }
 
-    /** 机器人关节定义与当前模型关节名一致性校验 */
+    /**
+     * 机器人关节定义与当前模型关节名一致性校验。
+     *
+     * 手部关节不参与此校验：强脑/因时手的 URDF 都有 mimic 远端关节（distal/dip），
+     * 它们不在真机通道清单里，按名比对只会刷"真机上不存在"的假告警。
+     * 手型是否可用由 validateEndEffector() 走末端协议类型比对。
+     */
     validateJointMatch() {
-        const robotJoints = new Set((this.device?.joints || []).map(j => j.name));
+        const isHand = (name, joint = null) => inferJointGroup(name, joint) === HAND_JOINT_GROUP;
+        const robotJoints = new Set((this.device?.joints || [])
+            .filter(joint => !isHand(joint?.name, joint))
+            .map(joint => joint.name));
         if (!robotJoints.size) return true;
-        const modelJoints = this._getModelJointNames();
+        const modelJoints = new Set([...this._getModelJointNames()].filter(name => !isHand(name)));
         if (!modelJoints.size) return true;
 
         const missingOnRobot = [...modelJoints].filter(name => !robotJoints.has(name));
@@ -828,7 +923,7 @@ export class RobotConnectionUI {
             this.appendLog('warning', `以下 ${missingOnRobot.length} 个模型关节在真机上不存在，将不会下发：${missingOnRobot.slice(0, 8).join(', ')}${missingOnRobot.length > 8 ? ' …' : ''}`);
             return false;
         }
-        this.appendLog('system', '模型关节与真机关节定义完全匹配。');
+        this.appendLog('system', '模型关节与真机关节定义完全匹配（手部末端单独校验）。');
         return true;
     }
 
@@ -865,6 +960,44 @@ export class RobotConnectionUI {
     _telemetryAgeMs() {
         if (!this._lastStatusAt) return null;
         return Math.max(0, Date.now() - this._lastStatusAt);
+    }
+
+    /** 同步下发覆盖的上肢关节名；设备档案缺失时按模型推导。 */
+    _syncJointNames() {
+        const fromDevice = syncJointNames(this.device);
+        if (fromDevice !== null) return fromDevice;
+        const names = [];
+        this.poseController?.model?.joints?.forEach((joint, name) => {
+            if (isUpperBodyGroup(inferJointGroup(name, joint))) names.push(name);
+        });
+        return names;
+    }
+
+    /** 缺少有效真机读数的同步关节；非空时不能开启流式同步。 */
+    _missingSyncJointStates() {
+        return missingSyncJointStates(this.lastJointStates, this._syncJointNames());
+    }
+
+    /** 等待真机遥测覆盖全部上肢关节（含手状态），供开启同步前把关。 */
+    async _waitForSyncTelemetry({ timeoutMs = 3000 } = {}) {
+        const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (!this.client.connected || !this.device) {
+                return { ready: false, reason: 'disconnected', missing: [] };
+            }
+            const age = this._telemetryAgeMs();
+            const missing = this._missingSyncJointStates();
+            const hands = this.client.status?.hands;
+            const handsReady = !expectHands
+                || ((hands?.left?.values?.length || 0) > 0
+                    && (hands?.right?.values?.length || 0) > 0);
+            if (age !== null && age <= TELEMETRY_MAX_AGE_MS && !missing.length && handsReady) {
+                return { ready: true, missing: [] };
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return { ready: false, reason: 'timeout', missing: this._missingSyncJointStates() };
     }
 
     /** 真机当前上肢角位置（rad）；缺失读数的关节记入 missing。 */
@@ -1358,7 +1491,8 @@ export class RobotConnectionUI {
 
         const age = this._telemetryAgeMs();
         if (age === null || age > TELEMETRY_MAX_AGE_MS) {
-            this.appendLog('warning', '真机遥测不可用/已过期：首帧不做过渡，直接按动画轨迹播放（由桥接斜坡限速）。');
+            this.appendLog('error', '真机遥测不可用/已过期：无法从当前位置规划首帧过渡，已取消真机播放。');
+            return false;
         }
         const { from, missing } = this._currentJointPositions(sample.jointNames);
         const lead = prependLeadIn({
@@ -1424,6 +1558,17 @@ export class RobotConnectionUI {
         }
     }
 
+    /**
+     * clip 是否含手部关节轨道。
+     *
+     * 用来区分"这个动作本来就没有手部内容"和"有手部轨道但与当前手型不匹配被丢弃"
+     * （换手后历史 clip 的 13 通道轨道在 6 通道手上会全部匹配失败）。
+     */
+    _clipHasHandTracks(clip) {
+        return (clip?.tracks || []).some(track =>
+            track?.type === 'joint' && inferJointGroup(track.jointName) === HAND_JOINT_GROUP);
+    }
+
     /** 说明 clip 里哪些关节不参与真机播放（腿由运控独占、其余关节真机没有）。 */
     _logClipIgnored(ignored) {
         const leg = ignored?.leg?.length || 0;
@@ -1443,6 +1588,11 @@ export class RobotConnectionUI {
         const speedDeg = this._motionSpeedDeg();
         const peakDeg = Math.round(sample.peakSpeedRadS * 180 / Math.PI);
         const rampDeg = Math.round(BRIDGE_RAMP_RAD_S * 180 / Math.PI);
+        // 有手部轨道但一个通道都没匹配上：通常是换手后历史 clip 的通道数与关节名都对不上，
+        // 必须显式告警，否则会静默只播上肢，看起来像"动作里没有手部"。
+        const handMismatch = handPlan?.total > 0
+            && handPlan.matched === 0
+            && this._clipHasHandTracks(clip);
         const lines = [
             `即将把动画「${clip.name}」播放到真机（只播放一次，不循环）：`,
             `· 关节 ${sample.jointNames.length} 个（双臂 + 腰 + 头），动画 ${seconds}s，合计约 ${total}s`,
@@ -1451,9 +1601,12 @@ export class RobotConnectionUI {
                 : '· 首帧与真机当前位姿基本一致，无需过渡段',
             `· 动画峰值约 ${peakDeg}°/s`
                 + `${peakDeg > rampDeg ? `（超过驱动斜坡 ${rampDeg}°/s，真机会按限速播放，比动画慢）` : ''}`,
-            handPlan?.hasMotion
-                ? `· 手部 ${handPlan.matched} 通道随动画同步`
-                : '· 手指保持当前手型',
+            handMismatch
+                ? '· ⚠ 本动作的手部轨道与当前手型不匹配（通道数/关节名不同），'
+                    + '手部将被跳过，仅播放上肢'
+                : (handPlan?.hasMotion
+                    ? `· 手部 ${handPlan.matched} 通道随动画同步`
+                    : '· 手指保持当前手型'),
             '· 腿不参与；动画期间保持页面在前台，勿关闭或断网',
             '· 急停仍在遥控器（双击 C 键）'
         ];
@@ -1481,8 +1634,8 @@ export class RobotConnectionUI {
     }
 
     /**
-     * 真机回零：从当前位姿插值回到关节 home 点（默认 0 rad），手部张开。
-     * home 值集中在 robotMotion.HOME_JOINT_VALUES，按现场要求改一处即可。
+     * 真机回零：优先用面板「重置零点」记录值；未记录时用机型专属实采零点
+     * （robotMotion.HOME_JOINT_VALUES_BY_MODEL），再无则回落 0 rad。
      */
     async homeRobot() {
         if (!this._requireConnected(true)) return;
@@ -1496,7 +1649,8 @@ export class RobotConnectionUI {
         const saved = this._loadHomePose();
         const vendor = this.device?.hands?.vendor || 'none';
         const handHome = saved && saved.vendor === vendor ? saved.hands : null;
-        const targets = homeTargetsFor(names, saved?.joints || {});
+        const modelHome = HOME_JOINT_VALUES_BY_MODEL[this.device?.model] || null;
+        const targets = homeTargetsFor(names, saved?.joints || modelHome || {});
 
         let detail;
         if (saved?.joints) {

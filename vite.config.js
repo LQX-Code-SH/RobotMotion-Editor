@@ -10,7 +10,7 @@ function versionPlugin() {
   return {
     name: 'version-plugin',
     transformIndexHtml(html) {
-      return html.replace(/Robot Viewer v\d+\.\d+\.\d+/g, `Robot Viewer v${version}`);
+      return html.replace(/Robot Editor v\d+\.\d+\.\d+/g, `Robot Editor v${version}`);
     }
   };
 }
