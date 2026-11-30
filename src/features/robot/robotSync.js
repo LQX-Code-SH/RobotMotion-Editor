@@ -54,7 +54,9 @@ export function syncJointNames(device) {
     for (const joint of deviceJoints) {
         if (!joint?.name || seen.has(joint.name)) continue;
         if (joint.controllable === false) continue;
-        if (joint.group === 'leg' || joint.group === 'hand') continue;
+        // hand 走独立通道；leg 是否可控由后端按开发者模式动态声明
+        // （full 开放、upper/normal 锁定），这里不再硬编码排除。
+        if (joint.group === 'hand') continue;
         seen.add(joint.name);
         names.push(joint.name);
     }
@@ -65,7 +67,7 @@ export function syncJointNames(device) {
  * 从整机位姿中筛出可下发的关节。
  *
  * - 只保留设备档案里存在且 `controllable !== false` 的关节
- * - 腿部由运控独占、手部走独立通道，与「真机回零」保持一致的排除规则
+ * - 手部走独立通道；腿部仅在 full 模式由后端声明为 controllable时才下发
  * - 无设备档案（尚未拿到 welcome）时退回全量有限值
  *
  * @param {Record<string, number>} pose

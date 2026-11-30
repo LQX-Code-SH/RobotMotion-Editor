@@ -48,6 +48,13 @@ for ws in /home/ubt/s2_msg_ws/install /home/ubt/demo3/install /opt/demo/Walker_S
     fi
 done
 
+# demo3 的旧版 shm_msgs 只有 Image2m，会遮蔽 /opt/ros/humble 的完整版本，
+# 导致 Image6m（双目/鱼眼/腕相机）无法导入。前置 ROS 原生的 Python / ament /
+# 动态库路径，同时保留工作区里的 ecat_task_msgs 等机型专属包。
+export PYTHONPATH="/opt/ros/humble/lib/python3.10/site-packages:/opt/ros/humble/local/lib/python3.10/dist-packages:$PYTHONPATH"
+export AMENT_PREFIX_PATH="/opt/ros/humble:$AMENT_PREFIX_PATH"
+export LD_LIBRARY_PATH="/opt/ros/humble/lib:$LD_LIBRARY_PATH"
+
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 
 if [ "$CHECK_ONLY" = 1 ]; then

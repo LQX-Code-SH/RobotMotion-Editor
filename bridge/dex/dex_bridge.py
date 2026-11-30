@@ -66,6 +66,30 @@ clamp = model_joint_map.clamp
 urdf_joint_names = model_joint_map.urdf_joint_names
 
 
+def developer_mode_display(info):
+    """与前端 developerModeDisplayState 对齐：从 describe() 提取当前模式。"""
+    if not info:
+        return 'normal'
+    mode = info.get('mode')
+    if mode in ('full', 'upper'):
+        return mode
+    return 'full' if info.get('enabled') is True else 'normal'
+
+
+def controllable_groups_for_mode(mode):
+    """开发者模式决定对外开放的关节组。
+
+    normal：全部不开放；upper/未知：仅模块声明的上肢组（arm/head/waist）；
+    full：全身所有组（含 leg，真机微动已验证腿关节可控）。
+    """
+    if mode == 'normal':
+        return ()
+    if mode == 'full':
+        # 'other' 是夹爪等被动关节（走 hand/grip 通道），不通过 joint_targets 下发
+        return tuple(g for g in ALL_GROUPS if g != 'other')
+    return tuple(CONTROLLABLE_GROUPS)
+
+
 PROTOCOL_VERSION = 1
 
 # 机型档案：优先读部署目录，其次源码目录；读不到时用内置默认值。
@@ -208,6 +232,7 @@ class FakeDexRobot:
         self.mode = 'idle'
         self.estop = False
         self.estop_reason = None
+        self.controllable_groups = tuple(CONTROLLABLE_GROUPS)
         self._lock = threading.RLock()
         self._targets = {}
         self._command = {}
@@ -290,6 +315,17 @@ class FakeDexRobot:
         self._targets.update(pose)
 
     # --- 与 DexRobot 相同的外部接口 ---
+    def set_controllable_groups(self, groups):
+        normalized = tuple(groups or ())
+        with self._lock:
+            self.controllable_groups = normalized
+            for name in list(self._targets):
+                entry = model_joint_map.BY_URDF.get(name)
+                if entry is None or entry['group'] not in normalized:
+                    self._targets.pop(name, None)
+                    self._command.pop(name, None)
+        return normalized
+
     def enable(self):
         if self.estop:
             return False, '急停激活中，无法使能'
@@ -330,7 +366,7 @@ class FakeDexRobot:
             if entry is None:
                 rejected[name] = '未知关节'
                 continue
-            if entry['group'] not in CONTROLLABLE_GROUPS:
+            if entry['group'] not in self.controllable_groups:
                 rejected[name] = '腿部由运控独占'
                 continue
             clamped = clamp(name, value)
@@ -357,7 +393,7 @@ class FakeDexRobot:
             targets = {}
             for name, value in (frame.get('targets') or {}).items():
                 entry = model_joint_map.BY_URDF.get(name)
-                if entry is None or entry['group'] not in CONTROLLABLE_GROUPS:
+                if entry is None or entry['group'] not in self.controllable_groups:
                     continue
                 clamped = clamp(name, value)
                 if clamped is not None:
@@ -521,7 +557,9 @@ def get_local_ips():
     return ips
 
 
-def joint_descriptors():
+def joint_descriptors(groups=None):
+    groups = controllable_groups_for_mode(groups) if isinstance(groups, str) else (
+        tuple(CONTROLLABLE_GROUPS) if groups is None else tuple(groups))
     descriptors = []
     for group, rows in JOINT_TABLE.items():
         for sdk_id, sdk_name, urdf_name, lower, upper in rows:
@@ -533,7 +571,7 @@ def joint_descriptors():
                 'group': group,
                 'sdkId': sdk_id,
                 'sdkName': sdk_name,
-                'controllable': group in CONTROLLABLE_GROUPS,
+                'controllable': group in groups,
             })
     return descriptors
 
@@ -744,9 +782,14 @@ class DexBridge:
         hands = self.hands.describe() if self.hands else {'vendor': 'none', 'sides': {}}
         cameras = self.cameras.describe() if (self.cameras and self.cameras.available) else []
 
+        dev_info = (self._dev_mode.describe()
+                    if getattr(self, '_dev_mode', None) else {})
+        dev_mode = developer_mode_display(dev_info)
+        groups = controllable_groups_for_mode(dev_mode)
+
         # 手部关节不参与关节目标协议，但需出现在 joints 列表里，
         # 以免网页端把模型中的手指关节误判为"真机上不存在"。
-        joints = joint_descriptors()
+        joints = joint_descriptors(groups)
         joint_names = {joint.get('name') for joint in joints}
         for side_info in (hands.get('sides') or {}).values():
             for name in side_info.get('jointMap') or []:
@@ -779,17 +822,26 @@ class DexBridge:
             'cameraPort': self.args.camera_port,
             'beaconPort': self.args.beacon_port,
             'joints': joints,
-            'controllableGroups': list(CONTROLLABLE_GROUPS),
-            'legLocked': True,
+            'controllableGroups': list(groups),
+            'legLocked': 'leg' not in groups,
             'releaseAfterS': self.args.release_after_s,
             'hands': hands,
             'cameras': cameras,
-            'developerMode': (self._dev_mode.describe()
-                              if getattr(self, '_dev_mode', None) else {'supported': False}),
+            'developerMode': dev_info if getattr(self, '_dev_mode', None) else {'supported': False},
             'uptimeMs': int((time.time() - self.started_at) * 1000),
         }
 
+    def _sync_robot_groups(self):
+        """按当前开发者模式刷新桥接侧可控组；每次状态广播都会调用，
+        这样即使 ROS 侧模式被外部改变（不经本桥接）也能跟随。"""
+        dev_info = self._dev_mode.describe() if getattr(self, '_dev_mode', None) else {}
+        groups = controllable_groups_for_mode(developer_mode_display(dev_info))
+        if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
+            self.robot.set_controllable_groups(groups)
+        return groups
+
     def status_payload(self):
+        groups = self._sync_robot_groups()
         states = self.robot.get_joint_states() if self.robot else {}
         hands = self.hands.get_state() if self.hands else None
         payload = {
@@ -804,6 +856,8 @@ class DexBridge:
             'estop': bool(self.robot.estop) if self.robot else False,
             'developerMode': (self._dev_mode.describe()
                               if getattr(self, '_dev_mode', None) else {'supported': False}),
+            'controllableGroups': list(groups),
+            'legLocked': 'leg' not in groups,
             'jointStates': states,
             'trajectory': self.robot.trajectory_progress() if self.robot else None,
             't': int(time.time() * 1000),
@@ -999,6 +1053,13 @@ class DexBridge:
                              'enabled': target if ok else None,
                              'reason': reason})
         if ok:
+            # 模式已切换：同步更新桥接侧可控关节组（full 开放全身含腿，
+            # upper 仅上肢，normal 全部关闭），并清理不再可控的残留目标。
+            mode_now = developer_mode_display(self._dev_mode.describe())
+            groups = controllable_groups_for_mode(mode_now)
+            if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
+                self.robot.set_controllable_groups(groups)
+            self.log(f'[dev-mode] 可控关节组 = {list(groups)}')
             # 让所有客户端立刻拿到更新后的模式状态
             await self.broadcast(self.status_payload())
 

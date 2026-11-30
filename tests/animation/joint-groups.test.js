@@ -23,6 +23,11 @@ test('classifyJointPart splits joints by body part and side', () => {
         right_index_proximal_joint: 'rightHand',
         L_little_mpp_joint: 'leftHand',
         hand_joint: 'hand',
+        // S2 夹爪：前缀 left/right 是左右手，中间 L/R 是指别
+        left_L_gripper_joint: 'leftHand',
+        left_R_gripper_joint: 'leftHand',
+        right_L_gripper_joint: 'rightHand',
+        right_R_gripper_joint: 'rightHand',
         // 腕部六维力传感器
         L_sixforce_joint: 'leftArm',
         // 左右腿

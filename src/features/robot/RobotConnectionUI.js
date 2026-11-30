@@ -939,6 +939,30 @@ export class RobotConnectionUI {
     }
 
     /** 根据 welcome/status 的 developerMode 字段更新分区显示。 */
+    /**
+     * 按后端广播的可控组刷新 device.joints[].controllable。
+     * welcome 只在连接时取一次，之后开发者模式切换（full 开放腿 / upper 锁定腿 /
+     * normal 全关）只能通过 status 的 controllableGroups 同步，否则前端会一直
+     * 用连接时的旧关节集合，把腿或已关闭的关节继续下发。
+     */
+    _applyControllableGroups(status) {
+        if (!this.device || !status || !Array.isArray(status.controllableGroups)) return;
+        if (!Array.isArray(this.device.joints)) return;
+        const groups = new Set(status.controllableGroups);
+        let changed = false;
+        for (const joint of this.device.joints) {
+            const next = groups.has(joint.group);
+            if (joint.controllable !== next) {
+                joint.controllable = next;
+                changed = true;
+            }
+        }
+        if (changed) {
+            this.device.controllableGroups = [...groups];
+            this.device.legLocked = !groups.has('leg');
+        }
+    }
+
     _updateDevModeUI(info) {
         const section = document.getElementById('robot-dev-mode-section');
         if (!section) return;
@@ -1007,6 +1031,7 @@ export class RobotConnectionUI {
                     const status = this.client.status || {};
                     const dm = status.developerMode;
                     if (dm) this.device.developerMode = dm;
+                    this._applyControllableGroups(status);
                     this._updateDevModeUI(dm);
                     if (enabled) {
                         await this._autoEnable();
@@ -1914,6 +1939,7 @@ export class RobotConnectionUI {
             this._lastStatusAt = Date.now();
             this.updateConnectionInfo();
             this._updateDevModeUI(status.developerMode);
+            this._applyControllableGroups(status);
             if (status.jointStates) {
                 this.lastJointStates = status.jointStates;
                 if (this.robotGhost && this.ghostVisible) {

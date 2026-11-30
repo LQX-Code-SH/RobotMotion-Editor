@@ -31,7 +31,7 @@ const device = {
     ]
 };
 
-test('selectUpperBodyTargets keeps arms, waist and head', () => {
+test('selectUpperBodyTargets keeps arms, waist, head and controllable leg', () => {
     const pose = {
         shoulder_pitch_l_joint: 0.4,
         waist_yaw_joint: -0.2,
@@ -44,13 +44,21 @@ test('selectUpperBodyTargets keeps arms, waist and head', () => {
     assert.deepEqual(targets, {
         shoulder_pitch_l_joint: 0.4,
         waist_yaw_joint: -0.2,
-        head_yaw_joint: 0.3
+        head_yaw_joint: 0.3,
+        hip_pitch_l_joint: 0.6
     });
     assert.deepEqual(ignored.sort(), [
-        'hip_pitch_l_joint',
         'left_index_proximal_joint',
         'spine_joint'
     ].sort());
+});
+
+test('selectUpperBodyTargets drops leg when backend locks it (upper/normal)', () => {
+    const lockedDevice = {
+        joints: device.joints.map(j => j.group === 'leg' ? { ...j, controllable: false } : j)
+    };
+    const { targets } = selectUpperBodyTargets({ hip_pitch_l_joint: 0.6, waist_yaw_joint: 0.2 }, lockedDevice);
+    assert.deepEqual(targets, { waist_yaw_joint: 0.2 });
 });
 
 test('selectUpperBodyTargets infers groups by name when profile has no group', () => {
@@ -70,9 +78,9 @@ test('selectUpperBodyTargets infers groups by name when profile has no group', (
     });
 });
 
-test('upperBodyJointNames excludes legs and hands', () => {
+test('upperBodyJointNames includes controllable leg and excludes hands', () => {
     assert.deepEqual(upperBodyJointNames(device),
-        ['shoulder_pitch_l_joint', 'waist_yaw_joint', 'head_yaw_joint']);
+        ['shoulder_pitch_l_joint', 'waist_yaw_joint', 'head_yaw_joint', 'hip_pitch_l_joint']);
 });
 
 test('inferJointGroup recognises TienKung Pro body_yaw_joint as waist', () => {
@@ -296,7 +304,7 @@ const linearTrack = (jointName, from, to, durationMs = 1000) => ({
     ]
 });
 
-test('sampleClipTrajectory keeps upper body only and reports ignored joints', () => {
+test('sampleClipTrajectory keeps controllable leg too and reports ignored joints', () => {
     const clip = {
         durationMs: 1000,
         fps: 30,
@@ -309,8 +317,8 @@ test('sampleClipTrajectory keeps upper body only and reports ignored joints', ()
     };
     const sample = sampleClipTrajectory({ clip, startMs: 0, endMs: 1000, fps: 30, device });
 
-    assert.deepEqual(sample.jointNames, ['shoulder_pitch_l_joint']);
-    assert.equal(sample.ignored.leg.length, 1);
+    assert.deepEqual(sample.jointNames, ['shoulder_pitch_l_joint', 'hip_pitch_l_joint']);
+    assert.equal(sample.ignored.leg.length, 0);
     assert.equal(sample.ignored.hand.length, 1);
     assert.equal(sample.ignored.other.length, 1);
     assert.equal(sample.durationMs, 1000);
@@ -330,9 +338,19 @@ test('sampleClipTrajectory honours a sub range of playRange', () => {
     assert.ok(Math.abs(sample.frames.at(-1).targets.shoulder_pitch_l_joint - 1) < 1e-6);
 });
 
-test('sampleClipTrajectory returns no joints when the clip only animates legs', () => {
+test('sampleClipTrajectory returns leg joints when backend allows leg (full mode)', () => {
     const clip = { durationMs: 500, tracks: [linearTrack('hip_pitch_l_joint', 0, 0.4, 500)] };
     const sample = sampleClipTrajectory({ clip, startMs: 0, endMs: 500, fps: 30, device });
+    assert.deepEqual(sample.jointNames, ['hip_pitch_l_joint']);
+    assert.ok(sample.frames.length > 0);
+});
+
+test('sampleClipTrajectory drops leg joints when backend locks leg (upper/normal)', () => {
+    const lockedDevice = {
+        joints: device.joints.map(j => j.group === 'leg' ? { ...j, controllable: false } : j)
+    };
+    const clip = { durationMs: 500, tracks: [linearTrack('hip_pitch_l_joint', 0, 0.4, 500)] };
+    const sample = sampleClipTrajectory({ clip, startMs: 0, endMs: 500, fps: 30, device: lockedDevice });
     assert.deepEqual(sample.jointNames, []);
     assert.deepEqual(sample.frames, []);
 });

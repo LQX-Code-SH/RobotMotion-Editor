@@ -39,6 +39,9 @@ class WalkerRobot:
         self.enabled = False
         self.mode = 'idle'
         self.estop = False
+        # 实例级可控组：随开发者模式切换。默认只开放模块声明的上肢组；
+        # full 模式下会由 DexBridge 扩展为含 leg 的全身组，normal 模式下清空。
+        self.controllable_groups = tuple(getattr(joint_map, 'CONTROLLABLE_GROUPS', ()))
 
         self._lock = threading.RLock()
         self._targets = {}
@@ -146,7 +149,7 @@ class WalkerRobot:
         msg.header.frame_id = ''
         for name, value in targets.items():
             entry = self.jm.BY_URDF.get(name)
-            if not entry or entry['group'] not in self.jm.CONTROLLABLE_GROUPS:
+            if not entry or entry['group'] not in self.controllable_groups:
                 continue
             cmd = JointCmd()
             # C1 部分关节 SDK 名与 URDF 名不同（elbow_pitch/elbow_roll），按 SDK 名寻址
@@ -231,7 +234,7 @@ class WalkerRobot:
             ramped = {}
             for name, target in self._targets.items():
                 entry = self.jm.BY_URDF.get(name)
-                if entry is None or entry['group'] not in self.jm.CONTROLLABLE_GROUPS:
+                if entry is None or entry['group'] not in self.controllable_groups:
                     continue
                 current = self._command.get(name)
                 if current is None:
@@ -247,6 +250,20 @@ class WalkerRobot:
             self._publish(ramped)
 
     # ---------- 对外接口 ----------
+    def set_controllable_groups(self, groups):
+        """设置当前开发者模式允许的关节组；切换时清空未完成的 targets。"""
+        normalized = tuple(groups or ())
+        with self._lock:
+            if normalized != self.controllable_groups:
+                self.controllable_groups = normalized
+                # 移除不再可控的目标，避免退出 full 后残留腿目标继续下发
+                for name in list(self._targets):
+                    entry = self.jm.BY_URDF.get(name)
+                    if entry is None or entry['group'] not in normalized:
+                        self._targets.pop(name, None)
+                        self._command.pop(name, None)
+        return normalized
+
     def enable(self):
         with self._lock:
             if self.estop:
@@ -285,7 +302,7 @@ class WalkerRobot:
         with self._lock:
             for name, value in (targets or {}).items():
                 entry = self.jm.BY_URDF.get(name)
-                if not entry or entry['group'] not in self.jm.CONTROLLABLE_GROUPS:
+                if not entry or entry['group'] not in self.controllable_groups:
                     continue
                 self._targets[name] = self.jm.clamp(name, float(value))
                 accepted += 1
@@ -304,7 +321,7 @@ class WalkerRobot:
             targets = {}
             for name, value in (frame.get('targets') or {}).items():
                 entry = self.jm.BY_URDF.get(name)
-                if entry is None or entry['group'] not in self.jm.CONTROLLABLE_GROUPS:
+                if entry is None or entry['group'] not in self.controllable_groups:
                     continue
                 targets[name] = self.jm.clamp(name, float(value))
             if targets:

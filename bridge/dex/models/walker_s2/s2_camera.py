@@ -42,6 +42,15 @@ CAMERAS = {
         ('/sensor/camera/wrist_right/color/raw', 'Image1m', 'color'),
         ('/sensor/camera/fisheye_right/image/raw', 'Image6m', 'color'),
     ],
+    'stereo_depth': [
+        ('/sensor/camera/stereo/depth/raw', 'Image2m', 'depth'),
+    ],
+    'waist_depth': [
+        ('/sensor/camera/waist_front_rgbd/depth/raw', 'Image1m', 'depth'),
+    ],
+    'body_back_depth': [
+        ('/sensor/camera/body_back_rgbd/depth/raw', 'Image1m', 'depth'),
+    ],
 }
 
 
@@ -77,7 +86,7 @@ class S2Camera:
             out.append({
                 'id': key,
                 'topic': entry.get('topic') if entry else candidates[0][0],
-                'type': 'color',
+                'type': entry.get('kind') if entry else candidates[0][2],
                 'subscribed': entry is not None,
                 'transport': entry.get('msgType') if entry else None,
                 'lastFrameAgeMs': None if not last else int((now - last) * 1000),
@@ -202,6 +211,21 @@ class S2Camera:
                 pass
         self._entries = {}
 
+    @staticmethod
+    def _encoding_of(value):
+        """兼容 sensor_msgs 的 str 与 shm_msgs 的自定义 String。"""
+        if isinstance(value, str):
+            return value
+        data = getattr(value, 'data', None)
+        if data is not None:
+            try:
+                size = int(getattr(value, 'size', 0) or 0)
+                raw = bytes(data[:size] if size else data)
+                return raw.split(b'\x00', 1)[0].decode('ascii', 'ignore')
+            except Exception:
+                pass
+        return str(value)
+
     def _on_image(self, camera_id, msg):
         entry = self._entries.get(camera_id)
         if not entry or entry['stop'].is_set():
@@ -211,7 +235,7 @@ class S2Camera:
                 'data': bytes(msg.data),
                 'height': int(msg.height),
                 'width': int(msg.width),
-                'encoding': str(getattr(msg, 'encoding', 'bgr8')),
+                'encoding': self._encoding_of(getattr(msg, 'encoding', 'bgr8')),
                 'step': int(getattr(msg, 'step', 0)),
                 'stamp': time.time(),
             }
@@ -242,6 +266,13 @@ class S2Camera:
             img = arr[:h * w * 2].reshape(h, w, 2)
             code = cv2.COLOR_YUV2BGR_UYVY if enc != 'yuv422_yuy2' else cv2.COLOR_YUV2BGR_YUY2
             return cv2.cvtColor(img, code)
+        if enc in ('16uc1', 'mono16', '16sc1'):
+            arr = np.frombuffer(data, dtype=np.uint16)
+            if arr.size < h * w:
+                return None
+            depth = arr[:h * w].reshape(h, w)
+            gray = cv2.normalize(depth, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+            return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         channels = 1 if enc in ('mono8', '8uc1') else 3
         arr = np.frombuffer(data, dtype=np.uint8)
         need = h * w * channels

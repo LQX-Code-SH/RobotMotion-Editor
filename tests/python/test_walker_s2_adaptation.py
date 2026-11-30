@@ -264,6 +264,54 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         self.assertEqual(described, {'head', 'stereo_left', 'stereo_right',
                                      'wrist_left', 'wrist_right'})
 
+    def test_waist_pitch_is_controllable(self):
+        """真机 ROS 微动已验证 waist_pitch_joint 可控，必须在可控腰关节表内。"""
+        jm = importlib.import_module('models.walker_s2.joint_map')
+        entry = jm.BY_URDF.get('waist_pitch_joint')
+        self.assertIsNotNone(entry, 'waist_pitch_joint 应在 BY_URDF 可下发表中')
+        self.assertEqual(entry['group'], 'waist')
+        self.assertIn('waist_pitch_joint',
+                      [e['urdf'] for e in jm.BY_URDF.values()
+                       if e['group'] in jm.CONTROLLABLE_GROUPS])
+        self.assertNotIn('waist_pitch_joint',
+                         [row[0] for row in jm.PASSIVE_JOINTS])
+        self.assertAlmostEqual(entry['lower'], -1.5533)
+        self.assertAlmostEqual(entry['upper'], 0.6109)
+
+    def test_controllable_groups_follow_developer_mode(self):
+        """full 开放全身(含 leg)、upper 仅上肢、normal 全关。"""
+        # dex_bridge 顶层按 --model 选择机型模块；用 walker-s2 加载以拿到真实函数。
+        old_argv = sys.argv
+        try:
+            sys.argv = [old_argv[0], '--model', 'walker-s2'] if old_argv else ['dex_bridge', '--model', 'walker-s2']
+            dex = importlib.import_module('dex_bridge')
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(dex.controllable_groups_for_mode('normal'), ())
+        self.assertEqual(dex.controllable_groups_for_mode('upper'), ('arm', 'head', 'waist'))
+        full = dex.controllable_groups_for_mode('full')
+        self.assertIn('leg', full)
+        self.assertNotIn('other', full)
+        self.assertIn('arm', full)
+
+    def test_walker_robot_instance_groups_gate_targets(self):
+        """WalkerRobot 按实例可控组过滤关节目标，切换组后清理残留。"""
+        jm = importlib.import_module('models.walker_s2.joint_map')
+        wr_mod = importlib.import_module('models._walker_common.walker_robot')
+        node = FakeNode()
+        robot = wr_mod.WalkerRobot(node, jm, logger=lambda *_a, **_k: None)
+        robot.enable()
+        # 默认：腿不可下发
+        self.assertEqual(robot.set_joint_targets({'waist_yaw_joint': 0.1,
+                                                  'L_hip_pitch_joint': 0.2})['accepted'], 1)
+        # full：腿可下发
+        robot.set_controllable_groups(tuple(g for g in jm.ALL_GROUPS if g != 'other'))
+        self.assertEqual(robot.set_joint_targets({'waist_yaw_joint': 0.1,
+                                                  'L_hip_pitch_joint': 0.2})['accepted'], 2)
+        # 切回 upper：腿目标被清理，不再下发
+        robot.set_controllable_groups(tuple(jm.CONTROLLABLE_GROUPS))
+        self.assertNotIn('L_hip_pitch_joint', robot._targets)
+
 
 if __name__ == '__main__':
     unittest.main()

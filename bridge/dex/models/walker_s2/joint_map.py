@@ -31,6 +31,9 @@ ARM_JOINTS = [
 
 WAIST_JOINTS = [
     ('waist_yaw_joint', 'waist_yaw_joint', -2.7925, 2.7925),
+    # 真机 ROS 微动已验证可控（+0.03rad 目标实际 +0.0298rad），
+    # 之前误放在 PASSIVE_JOINTS 导致前端无法下发。
+    ('waist_pitch_joint', 'waist_pitch_joint', -1.5533, 0.6109),
 ]
 
 HEAD_JOINTS = [
@@ -68,7 +71,6 @@ def _to_joint_table(rows, sdk_id_start=1):
 # 只在 welcome 中声明为 controllable=False，避免前端把预览关节误判为
 # “真机上不存在”；它们不会进入 BY_URDF，因此不会下发，也不参与状态解析。
 PASSIVE_JOINTS = [
-    ('waist_pitch_joint', 'waist_pitch_joint', -1.5707, 0.6108),
     ('left_R_gripper_joint', 'left_R_gripper_joint', 0.0, 0.025),
     ('left_L_gripper_joint', 'left_L_gripper_joint', 0.0, 0.025),
     ('right_R_gripper_joint', 'right_R_gripper_joint', 0.0, 0.025),

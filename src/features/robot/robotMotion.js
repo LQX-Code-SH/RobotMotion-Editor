@@ -180,7 +180,8 @@ export function isUpperBodyGroup(group) {
  * 从整机位姿中筛出要下发到真机的上肢关节目标。
  *
  * 规则：
- *  - 设备档案声明了 group 的关节：只保留 arm / waist / head（腿、手排除）；
+ *  - 设备档案声明的关节：按 controllable 放行（full 模式含腿，upper/normal
+ *    仅上肢；手关节走独立通道，不在可控组内）；
  *  - 设备档案没有任何关节（未知机型）：按 URDF 关节名推断，排除腿/头/手；
  *  - 档案里有其他关节但位姿里出现未声明关节：视为模型专有件，不下发。
  *
@@ -220,7 +221,8 @@ export function selectUpperBodyTargets(pose, device) {
             ignored.push(name);
             continue;
         }
-        if (!UPPER_BODY_JOINT_GROUPS.includes(inferJointGroup(name, joint))) {
+        const group = inferJointGroup(name, joint);
+        if (group === 'hand') {
             ignored.push(name);
             continue;
         }
@@ -229,14 +231,14 @@ export function selectUpperBodyTargets(pose, device) {
     return { targets, ignored };
 }
 
-/** 设备档案里所有可下发的上肢关节名（用于回零）。 */
+/** 设备档案里所有可下发的关节名（用于回零；full 模式含腿）。 */
 export function upperBodyJointNames(device) {
     const names = [];
     const seen = new Set();
     for (const joint of device?.joints || []) {
         if (!joint?.name || seen.has(joint.name)) continue;
         if (joint.controllable === false) continue;
-        if (!UPPER_BODY_JOINT_GROUPS.includes(inferJointGroup(joint.name, joint))) continue;
+        if (inferJointGroup(joint.name, joint) === 'hand') continue;
         seen.add(joint.name);
         names.push(joint.name);
     }

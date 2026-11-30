@@ -205,7 +205,11 @@ export function classifyJointPart(jointName) {
     if (!region) return 'other';
     if (region === 'head' || region === 'waist') return region;
 
-    const side = JOINT_LEFT_PATTERN.test(name) ? 'left'
+    // S2 夹爪命名 left_L / right_L：前缀 left/right 才是左右手，
+    // 中间的 L/R 是指别。优先用前缀，避免 right_L 被误判为左手。
+    const gripperMatch = GRIPPER_JOINT_PATTERN.exec(name);
+    const side = gripperMatch ? gripperMatch[1].toLowerCase()
+        : JOINT_LEFT_PATTERN.test(name) ? 'left'
         : JOINT_RIGHT_PATTERN.test(name) ? 'right' : null;
 
     if (region === 'arm') return side ? `${side}Arm` : 'arm';

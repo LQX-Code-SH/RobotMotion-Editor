@@ -20,7 +20,7 @@ const device = {
     ]
 };
 
-test('filterSyncPose keeps controllable non-leg non-hand joints', () => {
+test('filterSyncPose keeps controllable joints (including leg in full mode) but excludes hand/locked', () => {
     const pose = {
         waist_yaw_joint: 0.2,
         head_yaw_joint: -0.1,
@@ -32,7 +32,17 @@ test('filterSyncPose keeps controllable non-leg non-hand joints', () => {
 
     assert.deepEqual(filterSyncPose(pose, device), {
         waist_yaw_joint: 0.2,
-        head_yaw_joint: -0.1
+        head_yaw_joint: -0.1,
+        hip_pitch_l_joint: 0.5
+    });
+});
+
+test('filterSyncPose excludes leg when backend marks it not controllable (upper/normal)', () => {
+    const upperDevice = {
+        joints: device.joints.map(j => j.group === 'leg' ? { ...j, controllable: false } : j)
+    };
+    assert.deepEqual(filterSyncPose({ hip_pitch_l_joint: 0.5, waist_yaw_joint: 0.2 }, upperDevice), {
+        waist_yaw_joint: 0.2
     });
 });
 
@@ -49,8 +59,9 @@ test('filterSyncPose tolerates empty input', () => {
     assert.deepEqual(filterSyncPose({}, { joints: [] }), {});
 });
 
-test('syncJointNames lists only controllable upper-body joints', () => {
-    assert.deepEqual(syncJointNames(device), ['waist_yaw_joint', 'head_yaw_joint']);
+test('syncJointNames lists controllable joints including leg when allowed', () => {
+    assert.deepEqual(syncJointNames(device),
+        ['waist_yaw_joint', 'head_yaw_joint', 'hip_pitch_l_joint']);
     assert.equal(syncJointNames(null), null);
     assert.deepEqual(syncJointNames({ joints: [] }), []);
 });

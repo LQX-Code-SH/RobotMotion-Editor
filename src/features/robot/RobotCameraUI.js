@@ -23,6 +23,8 @@ const CAMERA_LABELS = {
     back_depth: '背部深度',
     wrist_left: '左腕相机',
     wrist_right: '右腕相机',
+    stereo_depth: '双目深度',
+    body_back_depth: '背部深度',
 };
 
 // Dex 的腰部相机服务在本体板内，不需要隐藏；仅隐藏 Pro 上经导航 Orin 跨机发布、
