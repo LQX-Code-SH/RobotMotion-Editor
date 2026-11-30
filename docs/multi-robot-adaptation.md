@@ -110,7 +110,7 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 
 | 机型 | 预览变体 | 真机末端类型 | 控制通道 | 语义 |
 |---|---|---|---|---|
-| Dex | `base` / `brainco` / `inspire` | `inspire-13-code`、`brainco-6-raw`、`none` | `/{side}_hand/angle_set`、`/{side}_hand/set_motor_multi` | 多指归一化数组 0..1 |
+| Dex | `base` / `brainco` / `brainco-6dfts` / `inspire` / `inspire-6dfts` | `inspire-13-code`、`brainco-6-raw`、`none` | `/{side}_hand/angle_set`、`/{side}_hand/set_motor_multi` | 多指归一化数组 0..1；6dfts 变体沿用相同末端协议 |
 | S2 | `clamp` / `gripper` / `hand_v3` / `hand_v4` / `noactuator` | `walker-6-mcp`、`pgc-gripper`、`none` | 手 `/mc/{side}_hand/command` `JointCommand`；夹爪 `/ecat/{side}_grip/cmd` `GripCmd` | **夹爪是 1 DOF 标量**，不是多通道归一化 |
 | C1 | `walker_c1` / `walker_c1_with_hands` | `walker-6-mcp`、`none` | `/mc/{side}_hand/command` | 6 通道，短名 `left_thumb_swing` 等 |
 | Pro | `tienkung_pro_with_hands` | `pro-6-norm` | `/inspire_hand/ctrl/{side}_hand` `JointState` | 6 通道归一化 0..1 |

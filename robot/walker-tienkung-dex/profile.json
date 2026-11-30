@@ -514,10 +514,20 @@
         "endEffectorTypes": ["brainco-6-raw"]
       },
       {
+        "path": "model/urdf/tienkung_dex_6dfts_brainco.urdf",
+        "endEffector": "brainco-6dfts",
+        "endEffectorTypes": ["brainco-6-raw"]
+      },
+      {
         "path": "model/urdf/tienkung_dex_inspire.urdf",
         "endEffector": "inspire",
         "endEffectorTypes": ["inspire-13-code"],
         "default": true
+      },
+      {
+        "path": "model/urdf/tienkung_dex_6dfts_inspire.urdf",
+        "endEffector": "inspire-6dfts",
+        "endEffectorTypes": ["inspire-13-code"]
       }
     ],
     "endEffectors": {

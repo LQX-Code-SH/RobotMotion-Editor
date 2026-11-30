@@ -21,10 +21,12 @@
 ```
 tienkung_dex/
 ├── urdf/
-│   ├── tienkung_dex_base.urdf      # 无手基础模型：39 links / 38 joints
-│   ├── tienkung_dex_inspire.urdf   # + Inspire RH5DG2 双手：101 links / 100 joints（67 revolute）
-│   └── tienkung_dex_brainco.urdf   # + BrainCo Revo2 双手：83 links / 82 joints（53 revolute）
-├── meshes/                         # 40 个机身 STL
+│   ├── tienkung_dex_base.urdf          # 无手基础模型：39 links / 38 joints
+│   ├── tienkung_dex_inspire.urdf       # + Inspire RH5DG2 双手：101 links / 100 joints（67 revolute）
+│   ├── tienkung_dex_brainco.urdf       # + BrainCo Revo2 双手：83 links / 82 joints（53 revolute）
+│   ├── tienkung_dex_6dfts_inspire.urdf # + 六维力 + Inspire 双手：103 links / 102 joints
+│   └── tienkung_dex_6dfts_brainco.urdf # + 六维力 + BrainCo 双手：85 links / 84 joints
+├── meshes/                         # 41 个机身 STL（含 6-axis-fts.stl）
 ├── hands/
 │   ├── rh5dg2_l/{meshes,urdf,config}
 │   ├── rh5dg2_r/{meshes,urdf,config}
@@ -45,7 +47,7 @@ tienkung_dex/
 | `package://revo2_description/meshes/revo2_left_hand/` | `../hands/revo2/left/meshes/` |
 | `package://revo2_description/meshes/revo2_right_hand/` | `../hands/revo2/right/meshes/` |
 
-校验结果：三套 URDF 的 200 / 146 / 76 处网格引用全部可在本目录内解析，无缺失。
+校验结果：五套 URDF 的 76 / 200 / 146 / 204 / 150 处网格引用全部可在本目录内解析，无缺失。
 
 ## USD 转换
 

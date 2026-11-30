@@ -33,6 +33,8 @@ pnpm run robot:index    # 扫描 robot/<机型>/profile.json 的 assets.variants
 | `walker-tienkung-pro-hands` | TienKung Pro + 双手 |
 | `walker-tienkung-dex-inspire` | TienKung Dex + Inspire 手（默认） |
 | `walker-tienkung-dex-brainco` | TienKung Dex + BrainCo 手 |
+| `walker-tienkung-dex-inspire-6dfts` | TienKung Dex + Inspire 手 + 六维力传感器 |
+| `walker-tienkung-dex-brainco-6dfts` | TienKung Dex + BrainCo 手 + 六维力传感器 |
 | `walker-tienkung-dex-none` | TienKung Dex 无手 |
 
 手部独立 URDF（如 `ubt_left_hand_v3_lite.urdf`、`RH5DG2_L.urdf`）不进入索引，仅作为组合模型的子资源。
@@ -65,7 +67,7 @@ pnpm run robot:index    # 扫描 robot/<机型>/profile.json 的 assets.variants
   （已移除 `complex` 高精网格变体，动作编辑用 `simple` 变体即可，体积减少约 217M）
 - **walker-c1**：`walker_c1_with_hands.urdf`（双手，默认）、`walker_c1.urdf`（无手）
   （已移除 `with_dummyhands` 占位手变体）
-- **walker-tienkung-dex**：`tienkung_dex_inspire.urdf`（默认，RH5DG2 双手）、`tienkung_dex_base.urdf`（无手）、`tienkung_dex_brainco.urdf`（Revo2 双手）
+- **walker-tienkung-dex**：`tienkung_dex_inspire.urdf`（默认，RH5DG2 双手）、`tienkung_dex_base.urdf`（无手）、`tienkung_dex_brainco.urdf`（Revo2 双手）、`tienkung_dex_6dfts_inspire.urdf`（RH5DG2 双手 + 六维力）、`tienkung_dex_6dfts_brainco.urdf`（Revo2 双手 + 六维力）
 
 ### 资源来源与路径处理
 

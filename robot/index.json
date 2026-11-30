@@ -93,6 +93,18 @@
       ]
     },
     {
+      "id": "walker-tienkung-dex-brainco-6dfts",
+      "label": "walker-tienkung-dex-brainco-6dfts",
+      "model": "walker-tienkung-dex",
+      "displayName": "Walker TienKung Dex",
+      "endEffector": "brainco-6dfts",
+      "urdf": "robot/walker-tienkung-dex/model/urdf/tienkung_dex_6dfts_brainco.urdf",
+      "default": false,
+      "endEffectorTypes": [
+        "brainco-6-raw"
+      ]
+    },
+    {
       "id": "walker-tienkung-dex-inspire",
       "label": "walker-tienkung-dex-inspire",
       "model": "walker-tienkung-dex",
@@ -100,6 +112,18 @@
       "endEffector": "inspire",
       "urdf": "robot/walker-tienkung-dex/model/urdf/tienkung_dex_inspire.urdf",
       "default": true,
+      "endEffectorTypes": [
+        "inspire-13-code"
+      ]
+    },
+    {
+      "id": "walker-tienkung-dex-inspire-6dfts",
+      "label": "walker-tienkung-dex-inspire-6dfts",
+      "model": "walker-tienkung-dex",
+      "displayName": "Walker TienKung Dex",
+      "endEffector": "inspire-6dfts",
+      "urdf": "robot/walker-tienkung-dex/model/urdf/tienkung_dex_6dfts_inspire.urdf",
+      "default": false,
       "endEffectorTypes": [
         "inspire-13-code"
       ]
