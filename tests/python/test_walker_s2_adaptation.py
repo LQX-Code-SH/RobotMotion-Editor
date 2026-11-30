@@ -1,0 +1,269 @@
+"""Walker S2 真机适配离线验证。
+
+覆盖：状态按名重排、肘关节名、手按名寻址/V3-V4 通道、PGC GripCmd 字段、
+相机清单。用 fake ROS 消息在离线环境跑，不依赖真机。
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[2]
+DEX_DIR = ROOT / 'bridge' / 'dex'
+if str(DEX_DIR) not in sys.path:
+    sys.path.insert(0, str(DEX_DIR))
+
+
+class FakeMsg:
+    def __init__(self):
+        self.header = SimpleNamespace(stamp=None, frame_id=None)
+        self.joint_cmd = []
+        self.names = []
+        self.position = []
+        self.mode = []
+        self.init = 0
+        self.stop = 0
+        self.reset = 0
+        self.homing = 0
+        self.pos = 0.0
+        self.vel = 0.0
+        self.force = 0.0
+        self.cur = 0.0
+
+
+class FakePub:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, msg):
+        self.messages.append(msg)
+
+
+class FakeNode:
+    def __init__(self):
+        self.publishers = []
+        self.subscriptions = []
+        self.timers = []
+        self.publisher_counts = {}
+
+    def count_publishers(self, topic):
+        return self.publisher_counts.get(topic, 0)
+
+    def create_publisher(self, msg_cls, topic, qos):
+        pub = FakePub()
+        self.publishers.append((topic, pub))
+        return pub
+
+    def create_subscription(self, msg_cls, topic, callback, qos, **_kwargs):
+        sub = SimpleNamespace(topic=topic, callback=callback)
+        self.subscriptions.append(sub)
+        return sub
+
+    def create_timer(self, period, callback):
+        timer = SimpleNamespace(callback=callback, cancel=lambda: None)
+        self.timers.append(timer)
+        return timer
+
+    def destroy_subscription(self, sub):
+        if sub in self.subscriptions:
+            self.subscriptions.remove(sub)
+
+    def get_topic_names_and_types(self):
+        return []
+
+    def get_clock(self):
+        return SimpleNamespace(now=lambda: SimpleNamespace(
+            to_msg=lambda: SimpleNamespace(sec=1, nanosec=0)))
+
+
+def install_fakes():
+    def make(name, **attrs):
+        mod = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(mod, key, value)
+        sys.modules[name] = mod
+        return mod
+
+    qos_cls = lambda **kwargs: SimpleNamespace(**kwargs)  # noqa: E731
+    policy = lambda: SimpleNamespace(BEST_EFFORT=object(), RELIABLE=object(), VOLATILE=object(), KEEP_LAST=object())  # noqa: E731
+    rclpy = make('rclpy', spin_once=lambda *_a, **_k: None)
+    rclpy.__path__ = []
+    make('rclpy.qos', DurabilityPolicy=policy(), HistoryPolicy=policy(),
+         ReliabilityPolicy=policy(), QoSProfile=qos_cls)
+    make('rclpy.callback_groups', ReentrantCallbackGroup=type('CBG', (), {}))
+    make('rclpy.node')
+    make('mc_task_msgs')
+    make('mc_task_msgs.msg', RobotCommand=FakeMsg, JointCmd=FakeMsg, JointCommand=FakeMsg)
+    make('mc_state_msgs')
+    make('mc_state_msgs.msg', RobotState=FakeMsg)
+    make('sensor_msgs')
+    make('sensor_msgs.msg', JointState=FakeMsg, Image=FakeMsg)
+    make('ecat_task_msgs')
+    make('ecat_task_msgs.msg', GripCmd=FakeMsg, GripStatus=FakeMsg)
+
+
+class WalkerS2AdaptationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        install_fakes()
+        models = importlib.import_module('models')
+        models.bootstrap('walker-s2')
+        cls.jm = importlib.import_module('models.walker_s2.joint_map')
+        cls.backend = importlib.import_module('models.walker_s2.backend')
+        cls.walker_robot = importlib.import_module('models._walker_common.walker_robot')
+        cls.walker_hands = importlib.import_module('models._walker_common.walker_hands')
+
+    def _robot(self):
+        return self.walker_robot.WalkerRobot(
+            FakeNode(), self.jm, rate_hz=50.0, max_joint_speed=1.2,
+            release_after_s=5.0, logger=lambda *_a, **_k: None)
+
+    def test_joint_map_uses_elbow_roll_not_pitch(self):
+        self.assertIn('L_elbow_roll_joint', self.jm.BY_URDF)
+        self.assertNotIn('L_elbow_pitch_joint', self.jm.BY_URDF)
+        self.assertIn('R_elbow_roll_joint', self.jm.BY_URDF)
+        self.assertEqual(len(self.jm.BODY_JOINT_NAMES), 17)
+
+    def test_state_parsed_by_name_from_parallel_arrays(self):
+        robot = self._robot()
+        names = ['waist_yaw_joint', 'L_elbow_roll_joint', 'unknown_joint']
+        positions = [0.11, -0.22, 9.9]
+        msg = SimpleNamespace(joint_states=SimpleNamespace(
+            name=names, position=positions, velocity=[0.0] * 3, effort=[0.0] * 3))
+        robot._on_state(msg)
+        states = robot.get_joint_states()
+        self.assertAlmostEqual(states['waist_yaw_joint']['position'], 0.11)
+        self.assertAlmostEqual(states['L_elbow_roll_joint']['position'], -0.22)
+        self.assertNotIn('unknown_joint', states)
+        self.assertLess(robot.state_age(), 1.0)
+
+    def test_command_carries_header_stamp_for_sdk(self):
+        node = FakeNode()
+        robot = self.walker_robot.WalkerRobot(
+            node, self.jm, rate_hz=50.0, max_joint_speed=1.2,
+            release_after_s=5.0, logger=lambda *_a, **_k: None)
+        robot._publish({'L_shoulder_pitch_joint': 0.05})
+        msg = node.publishers[0][1].messages[-1]
+        self.assertEqual(msg.header.frame_id, '')
+        self.assertEqual(msg.header.stamp.sec, 1)
+        self.assertEqual(len(msg.joint_cmd), 1)
+        self.assertEqual(msg.joint_cmd[0].name, 'L_shoulder_pitch_joint')
+
+    def test_hand_uses_sdk_names_and_rad_positions(self):
+        node = FakeNode()
+        hands = self.walker_hands.WalkerHands(
+            node, self.jm, lambda *_a, **_k: None, hand_type='walker-7-mcp')
+        described = hands.describe()
+        left = described['sides']['left']
+        self.assertEqual(left['count'], 7)
+        self.assertEqual(left['names'][0], 'left_thumb_swing')
+        self.assertIn('left_thumb_pip', left['names'])
+        self.assertTrue(hands.set_normalized('left', [1.0] * 7))
+        pub = [p for topic, p in node.publishers if topic == '/mc/left_hand/command'][0]
+        sent = pub.messages[-1]
+        self.assertEqual(sent.names, left['names'])
+        self.assertEqual(sent.mode, [5] * 7)
+        self.assertGreater(sent.position[0], 1.0)  # rad，不是 0..1
+
+    def test_hand_v3_channels(self):
+        hands = self.walker_hands.WalkerHands(
+            FakeNode(), self.jm, lambda *_a, **_k: None, hand_type='walker-6-mcp')
+        left = hands.describe()['sides']['left']
+        self.assertEqual(left['count'], 6)
+        self.assertNotIn('left_thumb_pip', left['names'])
+
+    def test_gripper_gripcmd_fields(self):
+        node = FakeNode()
+        grip = self.backend._GripperHands(node, lambda *_a, **_k: None)
+        self.assertTrue(grip.set_normalized('left', [0.5]))
+        pub = [p for topic, p in node.publishers if topic == '/ecat/left_grip/cmd'][0]
+        cmd = pub.messages[-1]
+        self.assertEqual(cmd.init, 1)
+        self.assertEqual(cmd.mode, 0)
+        self.assertEqual(cmd.stop, 0)
+        self.assertAlmostEqual(cmd.pos, 0.025)
+        self.assertAlmostEqual(cmd.force, 41.0)
+        self.assertAlmostEqual(cmd.vel, 0.005)
+
+        # 前端 0=张开 / 1=闭合；设备 pos=0.05 张开 / 0 闭合。
+        grip.set_normalized('left', [1.0])
+        self.assertAlmostEqual(pub.messages[-1].pos, 0.0)
+        grip.set_normalized('left', [0.0])
+        self.assertAlmostEqual(pub.messages[-1].pos, 0.05)
+        self.assertEqual(grip.describe()['sides']['left']['jointMap'], ['left_L_gripper_joint'])
+
+    def test_gripper_state_feedback_is_inverted_to_front_end_convention(self):
+        grip = self.backend._GripperHands(FakeNode(), lambda *_a, **_k: None)
+        grip._on_state('left', SimpleNamespace(pos=0.0))
+        self.assertAlmostEqual(grip.get_state()['left']['values'][0], 1.0)
+        grip._on_state('left', SimpleNamespace(pos=0.05))
+        self.assertAlmostEqual(grip.get_state()['left']['values'][0], 0.0)
+
+    def test_auto_detects_gripper_before_hand(self):
+        node = FakeNode()
+        node.publisher_counts[self.backend.HAND_STATE_TOPIC] = 1
+        node.publisher_counts['/ecat/left_grip/state'] = 1
+        detected = self.backend._probe_end_effector(
+            node, lambda *_a, **_k: None, 0)
+        self.assertEqual(detected, 'gripper')
+
+    def test_auto_falls_back_to_none_without_end_effector_state(self):
+        detected = self.backend._probe_end_effector(
+            FakeNode(), lambda *_a, **_k: None, 0)
+        self.assertEqual(detected, 'none')
+
+    def test_no_hands_does_not_open_hand_command_channels(self):
+        node = FakeNode()
+        no_hands = self.backend._NoHands(lambda *_a, **_k: None)
+        self.assertEqual(no_hands.describe()['type'], 'none')
+        self.assertEqual(no_hands.describe()['sides'], {})
+        self.assertFalse(no_hands.set_normalized('left', [1.0]))
+        self.assertEqual(node.publishers, [])
+
+    def test_gripper_init_failure_degrades_to_no_hands(self):
+        with mock.patch.object(self.backend, '_GripperHands',
+                               side_effect=RuntimeError('missing ecat_task_msgs')):
+            hands = self.backend._make_gripper_hands(
+                FakeNode(), lambda *_a, **_k: None)
+        self.assertEqual(hands.vendor, 'none')
+        self.assertEqual(hands.describe()['type'], 'none')
+
+    def test_auto_detects_v4_hand_channels(self):
+        import rclpy
+        node = FakeNode()
+        node.publisher_counts[self.backend.HAND_STATE_TOPIC] = 1
+        original = rclpy.spin_once
+
+        def _deliver(spin_node, timeout_sec=0):
+            for sub in spin_node.subscriptions:
+                if sub.topic == self.backend.HAND_STATE_TOPIC:
+                    sub.callback(SimpleNamespace(
+                        name=['left_thumb_swing', 'left_thumb_mcp', 'left_thumb_pip',
+                              'left_index_mcp', 'left_middle_mcp', 'left_ring_mcp',
+                              'left_little_mcp'],
+                        position=[0.0] * 7))
+                    return
+
+        rclpy.spin_once = _deliver
+        try:
+            detected = self.backend._probe_end_effector(
+                node, lambda *_a, **_k: None, 1.0)
+        finally:
+            rclpy.spin_once = original
+        self.assertEqual(detected, 'v4')
+
+    def test_camera_describe_lists_five_cameras(self):
+        cameras = self.backend.S2Camera(FakeNode(), lambda *_a, **_k: None)
+        described = {c['id'] for c in cameras.describe()}
+        self.assertEqual(described, {'head', 'stereo_left', 'stereo_right',
+                                     'wrist_left', 'wrist_right'})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -380,6 +380,28 @@ export function denormalizeJointValue(normalized, lower, upper) {
  * @param {{left?: number[], right?: number[]}} options.valuesBySide 归一化读数
  * @returns {{pose: Record<string, number>, matched: number, total: number}}
  */
+/**
+ * S2 DH/PGC 夹爪归一化目标：任意一指都能驱动同一电机。
+ * 四个夹爪关节行程统一为 0~0.025（R 指 axis 已反向），0=完全张开（真机 pos=0.05），
+ * 0.025=闭合（真机 pos=0）；两侧同值，直接按各自行程归一化即可。
+ */
+export function gripperNormalizedTargets({ hands, pose, ranges }) {
+    if (hands?.type !== 'pgc-gripper') return null;
+    const targets = {};
+    for (const side of ['left', 'right']) {
+        const active = `${side}_L_gripper_joint`;
+        const passive = `${side}_R_gripper_joint`;
+        let angle = pose?.[active];
+        if (!Number.isFinite(angle)) angle = pose?.[passive];
+        if (!Number.isFinite(angle)) continue;
+        const range = ranges?.[active] || ranges?.[passive];
+        const normalized = normalizeJointValue(angle, range?.lower, range?.upper);
+        if (normalized === null) continue;
+        targets[side] = [Math.min(1, Math.max(0, normalized))];
+    }
+    return Object.keys(targets).length ? targets : null;
+}
+
 export function handPoseFromState({ hands, ranges, valuesBySide }) {
     const pose = {};
     let matched = 0;

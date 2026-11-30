@@ -16,14 +16,14 @@ ARM_JOINTS = [
     ('L_shoulder_pitch_joint', 'L_shoulder_pitch_joint', -2.8274, 2.8274),
     ('L_shoulder_roll_joint', 'L_shoulder_roll_joint', -1.85, 0.0873),
     ('L_shoulder_yaw_joint', 'L_shoulder_yaw_joint', -2.8972, 2.8972),
-    ('L_elbow_pitch_joint', 'L_elbow_pitch_joint', -2.6180, 0.0),
+    ('L_elbow_roll_joint', 'L_elbow_roll_joint', -2.6180, 0.0),
     ('L_elbow_yaw_joint', 'L_elbow_yaw_joint', -2.9147, 2.9147),
     ('L_wrist_pitch_joint', 'L_wrist_pitch_joint', -1.5882, 1.5882),
     ('L_wrist_roll_joint', 'L_wrist_roll_joint', -1.9897, 1.9897),
     ('R_shoulder_pitch_joint', 'R_shoulder_pitch_joint', -2.8274, 2.8274),
     ('R_shoulder_roll_joint', 'R_shoulder_roll_joint', -1.85, 0.0873),
     ('R_shoulder_yaw_joint', 'R_shoulder_yaw_joint', -2.8972, 2.8972),
-    ('R_elbow_pitch_joint', 'R_elbow_pitch_joint', -2.6180, 0.0),
+    ('R_elbow_roll_joint', 'R_elbow_roll_joint', -2.6180, 0.0),
     ('R_elbow_yaw_joint', 'R_elbow_yaw_joint', -2.9147, 2.9147),
     ('R_wrist_pitch_joint', 'R_wrist_pitch_joint', -1.5882, 1.5882),
     ('R_wrist_roll_joint', 'R_wrist_roll_joint', -1.9897, 1.9897),
@@ -64,11 +64,23 @@ def _to_joint_table(rows, sdk_id_start=1):
             for i, (urdf, sdk, lo, hi) in enumerate(rows)]
 
 
+# 预览 URDF 里有、但 SDK 不暴露可控通道的关节。
+# 只在 welcome 中声明为 controllable=False，避免前端把预览关节误判为
+# “真机上不存在”；它们不会进入 BY_URDF，因此不会下发，也不参与状态解析。
+PASSIVE_JOINTS = [
+    ('waist_pitch_joint', 'waist_pitch_joint', -1.5707, 0.6108),
+    ('left_R_gripper_joint', 'left_R_gripper_joint', 0.0, 0.025),
+    ('left_L_gripper_joint', 'left_L_gripper_joint', 0.0, 0.025),
+    ('right_R_gripper_joint', 'right_R_gripper_joint', 0.0, 0.025),
+    ('right_L_gripper_joint', 'right_L_gripper_joint', 0.0, 0.025),
+]
+
 JOINT_TABLE = {
     'arm': _to_joint_table(ARM_JOINTS, 1),
     'head': _to_joint_table(HEAD_JOINTS, 50),
     'waist': _to_joint_table(WAIST_JOINTS, 60),
     'leg': _to_joint_table(LEG_JOINTS, 70),
+    'other': _to_joint_table(PASSIVE_JOINTS, 90),
 }
 ALL_GROUPS = tuple(JOINT_TABLE)
 
@@ -106,14 +118,82 @@ def joint_descriptors():
     return descriptors
 
 
-def hands_joint_map(vendor, side):
-    """S2 V4 手 6 通道（SDK 压缩）→ URDF 关节名。"""
-    prefix = 'left' if side == 'left' else 'right'
-    return [
-        f'{prefix}_thumb_swing_joint',
-        f'{prefix}_thumb_mcp_joint',
-        f'{prefix}_index_mcp_joint',
-        f'{prefix}_middle_mcp_joint',
-        f'{prefix}_ring_mcp_joint',
-        f'{prefix}_little_mcp_joint',
+# 真机 SDK 的 17 维 BODY_JOINT_NAMES 顺序（elbow 在前）。
+# 来源：Thinker-IL-LAB/.../robot_control/constants.py:104-122
+BODY_JOINT_NAMES = [
+    'L_elbow_roll_joint', 'L_elbow_yaw_joint',
+    'L_shoulder_pitch_joint', 'L_shoulder_roll_joint', 'L_shoulder_yaw_joint',
+    'L_wrist_pitch_joint', 'L_wrist_roll_joint',
+    'R_elbow_roll_joint', 'R_elbow_yaw_joint',
+    'R_shoulder_pitch_joint', 'R_shoulder_roll_joint', 'R_shoulder_yaw_joint',
+    'R_wrist_pitch_joint', 'R_wrist_roll_joint',
+    'head_pitch_joint', 'head_yaw_joint', 'waist_yaw_joint',
+]
+
+# SDK 手部关节名（short，带 left_/right_ 前缀）。真机按名寻址必须用这一组。
+# 来源：Thinker-IL-LAB/.../robot_control/constants.py:188-206
+SDK_HAND_JOINTS = {
+    'left': [
+        'left_thumb_swing', 'left_thumb_mcp', 'left_thumb_pip',
+        'left_index_mcp', 'left_middle_mcp', 'left_ring_mcp', 'left_little_mcp',
+    ],
+    'right': [
+        'right_thumb_swing', 'right_thumb_mcp', 'right_thumb_pip',
+        'right_index_mcp', 'right_middle_mcp', 'right_ring_mcp', 'right_little_mcp',
+    ],
+}
+V3_HAND_CHANNELS = 6
+V4_HAND_CHANNELS = 7
+
+# 手限位 (rad)，键为 SDK 短名（去 left_/right_ 前缀）。
+# 来源：Thinker-IL-LAB/.../robot_control/constants.py:148-156
+HAND_LIMITS = {
+    'thumb_swing': (0.0, 2.11),
+    'thumb_mcp': (0.0, 1.85),
+    'thumb_pip': (0.0, 1.09),
+    'index_mcp': (0.0, 1.71),
+    'middle_mcp': (0.0, 1.71),
+    'ring_mcp': (0.0, 1.71),
+    'little_mcp': (0.0, 1.71),
+}
+
+# 归一化 0..1 → SDK 关节角（rad）。HAND_LIMITS 的顺序即通道顺序。
+def sdk_hand_names(side, channels=V4_HAND_CHANNELS):
+    names = SDK_HAND_JOINTS.get(side) or SDK_HAND_JOINTS['left']
+    if channels == V3_HAND_CHANNELS:
+        # V3 没有 thumb_pip，不能简单取前 6 个（那样会漏掉 little_mcp）
+        return [n for n in names if not n.endswith('_thumb_pip')]
+    return names[:channels]
+
+
+def sdk_hand_positions(side, values, channels=V4_HAND_CHANNELS):
+    names = sdk_hand_names(side, channels)
+    out = []
+    for i, name in enumerate(names):
+        lo, hi = HAND_LIMITS.get(name.split('_', 1)[1], (0.0, 1.71))
+        raw = float((values or [0.0])[i] if i < len(values or []) else 0.0)
+        raw = max(0.0, min(1.0, raw))
+        out.append(lo + (hi - lo) * raw)
+    return out
+
+
+def hands_joint_map(vendor, side, channels=V4_HAND_CHANNELS):
+    """手通道 → URDF 关节名（前端 jointMap 用）。
+
+    URDF 手部关节是 Cmp/Mpp/Ip 命名，与 SDK 的 swing/mcp/pip 不同；
+    这里按 6/7 通道给出与 SDK 顺序对齐的 URDF 名（微动验证后如顺序不同需调整）。
+    """
+    prefix = 'L' if side == 'left' else 'R'
+    all_names = [
+        f'{prefix}_thumb_cmp_joint',
+        f'{prefix}_thumb_mpp_joint',
+        f'{prefix}_thumb_ip_joint',
+        f'{prefix}_index_mpp_joint',
+        f'{prefix}_middle_mpp_joint',
+        f'{prefix}_ring_mpp_joint',
+        f'{prefix}_little_mpp_joint',
     ]
+    if channels == V3_HAND_CHANNELS:
+        return [all_names[0], all_names[1], all_names[3], all_names[4],
+                all_names[5], all_names[6]]
+    return all_names

@@ -98,7 +98,7 @@ cmd_effective() {
     echo "现场覆盖 : $CONF"
     echo
     local key value
-    for key in ROS_SETUP BRIDGE_MODEL BRIDGE_HAND BRIDGE_SPD BRIDGE_CUR \
+    for key in ROS_SETUP BRIDGE_MODEL BRIDGE_HAND BRIDGE_RATE BRIDGE_SPD BRIDGE_CUR \
                BRIDGE_MAX_SPEED BRIDGE_HAND_PROBE_TIMEOUT BRIDGE_RELEASE_AFTER \
                BRIDGE_EXTRA WS_PORT STATUS_PORT CAMERA_PORT BEACON_PORT; do
         eval "value=\${$key:-}"
@@ -173,6 +173,7 @@ cmd_exec() {
         --beacon-port "${BEACON_PORT:-45678}"
         --hand "${BRIDGE_HAND:-auto}"
         --hand-probe-timeout "${BRIDGE_HAND_PROBE_TIMEOUT:-45}"
+        ${BRIDGE_RATE:+--rate "$BRIDGE_RATE"}
         --spd "${BRIDGE_SPD:-0.3}"
         --cur "${BRIDGE_CUR:-10}"
         --max-speed "${BRIDGE_MAX_SPEED:-1.2}"

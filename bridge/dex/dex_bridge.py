@@ -165,11 +165,14 @@ def parse_args(argv=None):
                         choices=sorted(MODEL_DIRS),
                         help='机型 ID（可选：%(choices)s）')
     parser.add_argument('--name', default=None)
-    # gripper 仅 Walker S2 使用（PGC 1DOF 夹爪），其余机型忽略该值。
-    # auto：启动阶段按 ROS 图里"指令话题有驱动订阅者"判断手型（真机同时装了
-    #       因时/强脑两套消息包，只看 import 会选错）；brainco/inspire 为锁定值。
+    # gripper / v3 / v4 仅 Walker S2 使用：
+    #   v3=6 通道手，v4=7 通道手（含 thumb_pip），gripper=DH/PGC 1DOF 夹爪。
+    # auto：TienKung 系列按 ROS 图探测手型；S2 先探夹爪状态，无夹爪再按手
+    #       状态通道数探 V3/V4，都没有按夹爪处理。
+    # brainco/inspire 为 TienKung 锁定值；none 为无末端。
     parser.add_argument('--hand', default='auto',
-                        choices=['auto', 'brainco', 'inspire', 'none', 'gripper'])
+                        choices=['auto', 'brainco', 'inspire', 'none',
+                                 'gripper', 'v3', 'v4'])
     parser.add_argument('--hand-probe-timeout', type=float, default=45.0,
                         help='auto 探测手部驱动的启动等待上限秒（真机驱动约晚 21s 起来；'
                              '0 = 只探一次；显式 --hand 时忽略）')
@@ -552,6 +555,7 @@ class DexBridge:
         self._camera_pending_lock = threading.Lock()  # 多路 worker 可能并发投递
         self._camera_dropped = {}   # ws -> 因背压丢弃的帧数（诊断用）
         self._service_actions = {}  # camera -> 上次启动/重启的时间戳（节流）
+        self._dev_mode = None       # Walker 系列开发者模式控制器
 
         self.log = print
         self.robot = None
@@ -651,6 +655,16 @@ class DexBridge:
             time.sleep(interval_s)
 
     def _setup_backends(self):
+        from models._walker_common.developer_mode import (
+            DeveloperModeController, _UnavailableDeveloperMode)
+        if not DeveloperModeController.is_supported(self.model):
+            self._dev_mode = _UnavailableDeveloperMode()
+        elif self.args.dry_run:
+            self._dev_mode = _UnavailableDeveloperMode()
+        else:
+            # 真实 ROS 节点在下面创建后再实例化控制器，此处仅占位判断
+            pass
+
         if self.args.dry_run:
             self.log('[bridge] dry-run 模式：不连接 ROS，仅验证协议')
             self.robot, self.hands, self.cameras = BackendBundle(
@@ -673,6 +687,9 @@ class DexBridge:
         self.ros_node = rclpy.create_node('robot_motion_dex_bridge')
         bundle = backend_module.create_backends(self.ros_node, self.args, self.log)
         self.robot, self.hands, self.cameras = bundle.robot, bundle.hands, bundle.cameras
+
+        if self._dev_mode is None:
+            self._dev_mode = DeveloperModeController(self.ros_node, self.log)
 
         # 相机回调在独立的可重入回调组里（见 dex_camera），多线程执行器保证订阅回调
         # 不与 50Hz /arm/cmd 互斥；实际解码/编码已搬到每路相机 worker。
@@ -730,8 +747,13 @@ class DexBridge:
         # 手部关节不参与关节目标协议，但需出现在 joints 列表里，
         # 以免网页端把模型中的手指关节误判为"真机上不存在"。
         joints = joint_descriptors()
+        joint_names = {joint.get('name') for joint in joints}
         for side_info in (hands.get('sides') or {}).values():
             for name in side_info.get('jointMap') or []:
+                # S2 夹爪等主动指已在 joint_map.PASSIVE_JOINTS 声明，避免重复条目。
+                if name in joint_names:
+                    continue
+                joint_names.add(name)
                 joints.append({
                     'name': name,
                     'type': 'revolute',
@@ -762,6 +784,8 @@ class DexBridge:
             'releaseAfterS': self.args.release_after_s,
             'hands': hands,
             'cameras': cameras,
+            'developerMode': (self._dev_mode.describe()
+                              if getattr(self, '_dev_mode', None) else {'supported': False}),
             'uptimeMs': int((time.time() - self.started_at) * 1000),
         }
 
@@ -778,6 +802,8 @@ class DexBridge:
             'mode': self.robot.mode if self.robot else 'idle',
             'enabled': bool(self.robot.enabled) if self.robot else False,
             'estop': bool(self.robot.estop) if self.robot else False,
+            'developerMode': (self._dev_mode.describe()
+                              if getattr(self, '_dev_mode', None) else {'supported': False}),
             'jointStates': states,
             'trajectory': self.robot.trajectory_progress() if self.robot else None,
             't': int(time.time() * 1000),
@@ -928,6 +954,54 @@ class DexBridge:
 
         future.add_done_callback(_report)
 
+    async def _handle_developer_mode(self, msg, send_ack, broadcast_ack, ws):
+        """开发者模式切换：仅 Walker 系列，必须二次确认 + 空闲态。"""
+        target = bool(msg.get('enabled'))
+        mode = msg.get('mode') or 'full'
+        confirm = msg.get('confirm')
+        peer = getattr(ws, 'remote_address', None)
+        from models._walker_common.developer_mode import (
+            MODES, confirm_phrase)
+
+        if mode not in MODES:
+            await send_ack({'type': 'error', 'code': 'bad_mode',
+                            'message': f'未知开发者模式 {mode}'})
+            return
+        if not self._dev_mode or not self._dev_mode.available:
+            await send_ack({'type': 'error', 'code': 'unsupported',
+                            'message': '当前机型不支持开发者模式切换'})
+            return
+        expected = confirm_phrase(mode, target)
+        if confirm != expected:
+            await send_ack({'type': 'error', 'code': 'confirm_required',
+                            'message': f'需要二次确认：{expected}'})
+            return
+        if self.robot is not None and (self.robot.enabled or self.robot.mode == 'execute'):
+            # 停止桥接发布（不清空 ROS 侧物理状态），避免旧连接留下的 enabled
+            # 标志阻止开发者模式切换；这是切换前唯一允许的"失能"动作。
+            self.robot.disable()
+            self.log('[dev-mode] 切换前已自动停止桥接指令发布')
+        if self.robot is not None and self.robot.estop:
+            await send_ack({'type': 'error', 'code': 'estop_active',
+                            'message': '急停激活中，禁止切换开发者模式'})
+            return
+
+        # ROS service 调用是同步阻塞的，放 executor 线程，避免卡住 WS 事件循环
+        loop = asyncio.get_running_loop()
+        ok, reason = await loop.run_in_executor(
+            None, lambda: self._dev_mode.set(mode, target,
+                                             confirm=confirm, peer=peer))
+        self.log(f'[dev-mode] 审计：{MODES[mode]["label"]} '
+                 f'{"进入" if target else "退出"}请求 '
+                 f'{"成功" if ok else "失败"}（来源 {peer}）')
+        await broadcast_ack({'type': 'ack', 'for': 'set_developer_mode',
+                             'accepted': ok, 'mode': mode,
+                             'enabled': target if ok else None,
+                             'reason': reason})
+        if ok:
+            # 让所有客户端立刻拿到更新后的模式状态
+            await self.broadcast(self.status_payload())
+
     async def handle(self, ws, token, msg):
         kind = msg.get('type')
 
@@ -994,6 +1068,10 @@ class DexBridge:
         if kind == 'estop':
             self.robot.emergency_stop()
             await broadcast_ack({'type': 'ack', 'for': 'estop', 'accepted': True})
+            return
+
+        if kind == 'set_developer_mode':
+            await self._handle_developer_mode(msg, send_ack, broadcast_ack, ws)
             return
 
         if kind == 'hand_targets':
@@ -1220,6 +1298,11 @@ def main():
                         shutdown_robot()
                     except Exception:
                         pass
+            if bridge._dev_mode:
+                try:
+                    bridge._dev_mode.shutdown()
+                except Exception:
+                    pass
             if bridge.executor is not None:
                 try:
                     bridge.executor.shutdown()

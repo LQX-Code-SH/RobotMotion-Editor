@@ -1172,6 +1172,61 @@
             font-weight: 700;
         }
 
+        .robot-toggle-row {
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .robot-switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .robot-switch input {
+            position: absolute;
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .robot-switch-track {
+            position: relative;
+            width: 34px;
+            height: 18px;
+            border-radius: 9px;
+            background: var(--border-color, #ccc);
+            transition: background 0.2s;
+        }
+
+        .robot-switch-track::after {
+            content: '';
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #fff;
+            transition: transform 0.2s;
+        }
+
+        .robot-switch input:checked + .robot-switch-track {
+            background: #2563eb;
+        }
+
+        .robot-switch input:checked + .robot-switch-track::after {
+            transform: translateX(16px);
+        }
+
+        .robot-switch input:disabled + .robot-switch-track {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
         .robot-hint {
             font-size: 11px;
             line-height: 1.45;
@@ -4365,6 +4420,37 @@
                         <div class="robot-row">
                             <button id="robot-stop-btn" class="robot-btn">停止</button>
                             <button id="robot-estop-btn" class="robot-btn danger">⚠ 急停</button>
+                        </div>
+                    </div>
+
+                    <div class="robot-section" id="robot-dev-mode-section" hidden>
+                        <div class="robot-label-row">
+                            <label class="robot-label">开发者模式（Walker 系列）</label>
+                            <button type="button" class="robot-help-toggle" data-help-key="devmode" title="显示说明" aria-pressed="false">?</button>
+                        </div>
+                        <div class="robot-hint">
+                            Walker S2/C1 专用。全身模式：内置运控完全退出，需自行接管全部关节；
+                            半身模式：保持下肢平衡站立，仅接管上肢（导航失效）。
+                            进入前必须：急停松开、伺服上电、机器人已回零，且现场有人扶稳。
+                            全身与半身不可直接互切，须先退出回普通模式。
+                            桥接会拒绝在使能/执行/急停状态下切换；开关常驻显示，固件不支持的模式会置灰。
+                        </div>
+                        <div class="robot-row robot-toggle-row">
+                            <label class="robot-switch">
+                                <input type="checkbox" id="robot-dev-mode-full-switch" />
+                                <span class="robot-switch-track"></span>
+                                <span>全身开发者模式</span>
+                            </label>
+                        </div>
+                        <div class="robot-row robot-toggle-row">
+                            <label class="robot-switch">
+                                <input type="checkbox" id="robot-dev-mode-upper-switch" />
+                                <span class="robot-switch-track"></span>
+                                <span>半身开发者模式</span>
+                            </label>
+                        </div>
+                        <div class="robot-row">
+                            <span id="robot-dev-mode-state" class="robot-status-detail">当前模式：未知</span>
                         </div>
                     </div>
 

@@ -32,6 +32,37 @@ class _NoCamera:
         pass
 
 
+class _NoHands:
+    """未装末端 / 固定夹具：不创建手部命令通道，welcome 报 type=none。"""
+
+    vendor = 'none'
+    hand_type = 'none'
+
+    def __init__(self, logger=print):
+        self.log = logger
+
+    def describe(self):
+        return {
+            'vendor': self.vendor,
+            'type': self.hand_type,
+            'unit': 'norm-0to1',
+            'hasFeedback': False,
+            'sides': {},
+        }
+
+    def get_state(self):
+        return {}
+
+    def set_normalized(self, side, values):
+        return False
+
+    def clear_error(self, side):
+        return False
+
+    def shutdown(self):
+        pass
+
+
 def create_backends(node, args, log=print) -> BackendBundle:
     from . import joint_map
     from models._walker_common.walker_robot import WalkerRobot
@@ -44,5 +75,22 @@ def create_backends(node, args, log=print) -> BackendBundle:
         release_after_s=args.release_after_s,
         logger=log,
     )
-    hands = WalkerHands(node, joint_map, log)
+    hand = getattr(args, 'hand', 'none') or 'none'
+    if hand == 'none':
+        hands = _NoHands(log)
+    elif hand in ('v3', 'v4'):
+        hand_type = 'walker-6-mcp' if hand == 'v3' else 'walker-7-mcp'
+        hands = WalkerHands(node, joint_map, log, hand_type=hand_type)
+    else:
+        # auto：按手状态话题是否有发布端判定，未装末端/固定夹具不创建手部通道。
+        topics = []
+        try:
+            topics = [name for name, _types in node.get_topic_names_and_types()]
+        except Exception as exc:
+            log(f'[walker-c1] 手型探测跳过：{exc}')
+        if '/mc/left_hand/joint_states' in topics:
+            hands = WalkerHands(node, joint_map, log)
+        else:
+            log('[walker-c1] 未发现手状态话题，按无末端/固定夹具处理')
+            hands = _NoHands(log)
     return BackendBundle(robot, hands, _NoCamera())

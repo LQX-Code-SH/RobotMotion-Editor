@@ -394,10 +394,10 @@
       "id": "tienkung_pro",
       "label": "天工 Pro",
       "supported": true,
-      "hand": "inspire",
+      "hand": "auto",
       "defaults": {
         "ROS_SETUP": "/opt/ros/humble/setup.bash",
-        "BRIDGE_HAND": "inspire",
+        "BRIDGE_HAND": "auto",
         "BRIDGE_SPD": 0.5,
         "BRIDGE_CUR": 5.0,
         "BRIDGE_MAX_SPEED": 3.0,

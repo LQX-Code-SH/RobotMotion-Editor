@@ -5,6 +5,7 @@ import {
     HOME_JOINT_VALUES,
     clampSpeedDeg,
     degToRad,
+    gripperNormalizedTargets,
     handPoseFromState,
     homeTargetsFor,
     inferJointGroup,
@@ -430,13 +431,13 @@ test('pgc-gripper single channel uses the existing array path (0..1 over joint l
         vendor: 'gripper',
         type: 'pgc-gripper',
         sides: {
-            left: { jointMap: ['left_grip_joint'] },
-            right: { jointMap: ['right_grip_joint'] }
+            left: { jointMap: ['left_L_gripper_joint'] },
+            right: { jointMap: ['right_L_gripper_joint'] }
         }
     };
     const ranges = {
-        left_grip_joint: { lower: 0, upper: 0.8, value: 0.4 },
-        right_grip_joint: { lower: 0, upper: 0.8, value: 0.4 }
+        left_L_gripper_joint: { lower: 0, upper: 0.8, value: 0.4 },
+        right_L_gripper_joint: { lower: 0, upper: 0.8, value: 0.4 }
     };
 
     // 归一化 0.5 → 0.4 rad（行程中位）
@@ -446,19 +447,45 @@ test('pgc-gripper single channel uses the existing array path (0..1 over joint l
         valuesBySide: { left: [0.5], right: [0.25] }
     });
     assert.equal(state.matched, 2);
-    assert.ok(Math.abs(state.pose.left_grip_joint - 0.4) < 1e-6);
-    assert.ok(Math.abs(state.pose.right_grip_joint - 0.2) < 1e-6);
+    assert.ok(Math.abs(state.pose.left_L_gripper_joint - 0.4) < 1e-6);
+    assert.ok(Math.abs(state.pose.right_L_gripper_joint - 0.2) < 1e-6);
 
     // 视口关节角 0.6 rad → 归一化 0.75
     const plan = planHandMove({
         hands,
         ranges: {
-            left_grip_joint: { lower: 0, upper: 0.8, value: 0.6 },
-            right_grip_joint: { lower: 0, upper: 0.8, value: 0.6 }
+            left_L_gripper_joint: { lower: 0, upper: 0.8, value: 0.6 },
+            right_L_gripper_joint: { lower: 0, upper: 0.8, value: 0.6 }
         },
         startBySide: { left: [0.5], right: [0.5] }
     });
     assert.equal(plan.matched, 2);
     assert.equal(plan.sides.left.count, 1);
     assert.ok(Math.abs(plan.sides.left.to[0] - 0.75) < 1e-6);
+});
+
+test('pgc-gripper 四指统一 0~0.025 行程，任意一指都能归一化到同一 0..1 口径', () => {
+    const hands = { type: 'pgc-gripper' };
+    const ranges = {
+        left_L_gripper_joint: { lower: 0, upper: 0.025 },
+        left_R_gripper_joint: { lower: 0, upper: 0.025 },
+        right_L_gripper_joint: { lower: 0, upper: 0.025 },
+        right_R_gripper_joint: { lower: 0, upper: 0.025 }
+    };
+    assert.deepEqual(
+        gripperNormalizedTargets({ hands, pose: { left_L_gripper_joint: 0.0125 }, ranges }),
+        { left: [0.5] }
+    );
+    assert.deepEqual(
+        gripperNormalizedTargets({ hands, pose: { left_R_gripper_joint: 0.0125 }, ranges }),
+        { left: [0.5] }
+    );
+    assert.deepEqual(
+        gripperNormalizedTargets({ hands, pose: { right_R_gripper_joint: 0.025 }, ranges }),
+        { right: [1] }
+    );
+    assert.deepEqual(
+        gripperNormalizedTargets({ hands, pose: { left_L_gripper_joint: 0 }, ranges }),
+        { left: [0] }
+    );
 });

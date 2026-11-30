@@ -167,11 +167,23 @@ export const JOINT_PARTS = [
  * @param {string} jointName
  * @returns {'head'|'waist'|'leftArm'|'rightArm'|'arm'|'leftHand'|'rightHand'|'hand'|'leftLeg'|'rightLeg'|'leg'|'other'}
  */
-// 手部被动（mimic 耦合）关节：由主动关节经连杆带动，真机没有独立电机，关节面板不展示。
-// 首选判据是 URDF <mimic> 元数据（覆盖所有机型的耦合关节，含 TienKung Pro 每手 6 个
-// *_thumb_3/4_joint、*_index_2_joint 等）；命名正则仅作无元数据时的兜底：
-// Inspire RH56 的 *_dip_joint、BrainCo Revo 的 *_distal_joint。
 const PASSIVE_HAND_JOINT_PATTERN = /_(?:dip|distal)_joint$/i;
+// S2 DH/PGC 夹爪四指虽然 URDF 声明了 mimic 耦合，但前端列表四指全部可见：
+// 任意一指都能驱动同一个夹爪电机；R 指 axis 已翻转，数值同向（同值）即物理反向。
+const GRIPPER_JOINT_PATTERN = /^(left|right)_([LR])_gripper_joint$/i;
+
+export function isGripperJoint(name) {
+    return GRIPPER_JOINT_PATTERN.test(String(name || ''));
+}
+
+/** 夹爪对侧指关节名；非夹爪关节返回 null。 */
+export function mirrorGripperJoint(name) {
+    const match = GRIPPER_JOINT_PATTERN.exec(String(name || ''));
+    if (!match) return null;
+    const side = match[1].toLowerCase();
+    const finger = match[2].toUpperCase() === 'L' ? 'R' : 'L';
+    return `${side}_${finger}_gripper_joint`;
+}
 
 /**
  * 是否为手部被动（无独立驱动）关节。
@@ -179,10 +191,12 @@ const PASSIVE_HAND_JOINT_PATTERN = /_(?:dip|distal)_joint$/i;
  */
 export function isPassiveHandJoint(joint) {
     if (!joint) return false;
-    if (typeof joint === 'string') return PASSIVE_HAND_JOINT_PATTERN.test(joint);
+    const name = typeof joint === 'string' ? joint : String(joint.name || '');
+    if (isGripperJoint(name)) return false;
+    if (typeof joint === 'string') return PASSIVE_HAND_JOINT_PATTERN.test(name);
     // URDF <mimic>：存在 mimicJoint 即表明该关节随动、不可独立驱动。
     if (joint.mimicJoint) return true;
-    return PASSIVE_HAND_JOINT_PATTERN.test(String(joint.name || ''));
+    return PASSIVE_HAND_JOINT_PATTERN.test(name);
 }
 
 export function classifyJointPart(jointName) {

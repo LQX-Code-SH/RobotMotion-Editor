@@ -62,28 +62,75 @@ class WalkerRobot:
         except Exception as exc:
             raise RuntimeError(f'Walker 消息包不可导入（{exc}）')
         self._cmd_cls = RobotCommand
-        self._pub = self.node.create_publisher(RobotCommand, self.topic_cmd, 10)
+        # 真机 RobotState 发布端为 BEST_EFFORT/VOLATILE；BEST_EFFORT 订阅兼容
+        # RELIABLE 与 BEST_EFFORT 发布端，反向不成立（Thinker-IL-LAB 实测坑）。
+        try:
+            from rclpy.qos import (DurabilityPolicy, HistoryPolicy,
+                                   QoSProfile, ReliabilityPolicy)
+            best_effort = getattr(ReliabilityPolicy, 'BEST_EFFORT', None)
+            reliable = getattr(ReliabilityPolicy, 'RELIABLE', None)
+            keep_last = getattr(HistoryPolicy, 'KEEP_LAST', None)
+            volatile = getattr(DurabilityPolicy, 'VOLATILE', None)
+            if None in (best_effort, reliable, keep_last, volatile):
+                qos_sub, qos_pub = 10, 10
+            else:
+                qos_sub = QoSProfile(
+                    reliability=best_effort, history=keep_last,
+                    depth=10, durability=volatile,
+                )
+                qos_pub = QoSProfile(
+                    reliability=reliable, history=keep_last,
+                    depth=5, durability=volatile,
+                )
+        except ImportError:
+            qos_sub, qos_pub = 10, 10
+        self._pub = self.node.create_publisher(RobotCommand, self.topic_cmd, qos_pub)
         self._sub = self.node.create_subscription(
-            RobotState, self.topic_state, self._on_state, 10)
+            RobotState, self.topic_state, self._on_state, qos_sub)
         period = 1.0 / self.rate_hz
         self._timer = self.node.create_timer(period, self._tick)
         self.log(f'[walker] 命令 {self.topic_cmd} / 状态 {self.topic_state}'
                  f'（{self.rate_hz:g}Hz）')
 
     def _on_state(self, msg):
+        # RobotState.joint_states 是单个 sensor_msgs/JointState（并行数组），
+        # 不是 JointState 列表。按 name → index 重排到本机型 URDF 关节名。
+        js = getattr(msg, 'joint_states', None)
+        names = list(getattr(js, 'name', []) or [])
+        positions = list(getattr(js, 'position', []) or [])
+        velocities = list(getattr(js, 'velocity', []) or [])
+        efforts = list(getattr(js, 'effort', []) or [])
+        name_to_idx = {n: i for i, n in enumerate(names)}
+
+        def _at(seq, idx):
+            return float(seq[idx]) if idx < len(seq) else 0.0
+
         readings = {}
-        for joint in (getattr(msg, 'joint_states', None) or []):
-            name = getattr(joint, 'name', None)
-            if name not in self.jm.BY_URDF:
+        missing = []
+        for urdf_name in self.jm.BY_URDF:
+            idx = name_to_idx.get(urdf_name)
+            if idx is None:
+                # 容忍 SDK 名与 URDF 名不同（如 C1 elbow_pitch/elbow_roll）
+                sdk_name = self.jm.BY_URDF[urdf_name].get('sdk_name')
+                idx = name_to_idx.get(sdk_name) if sdk_name else None
+            if idx is None:
+                missing.append(urdf_name)
                 continue
-            readings[name] = {
-                'position': float(getattr(joint, 'position', 0.0)),
-                'velocity': float(getattr(joint, 'velocity', 0.0)),
-                'effort': float(getattr(joint, 'effort', 0.0)),
+            readings[urdf_name] = {
+                'position': _at(positions, idx),
+                'velocity': _at(velocities, idx),
+                'effort': _at(efforts, idx),
             }
         with self._lock:
-            self._state.update(readings)
-            self._last_state_at = time.monotonic()
+            if readings:
+                self._state.update(readings)
+                self._last_state_at = time.monotonic()
+                if missing and not getattr(self, '_warned_missing_joints', False):
+                    self._warned_missing_joints = True
+                    self._events.append({
+                        'level': 'warning',
+                        'message': f'RobotState 缺少 {len(missing)} 个关节，已忽略：{missing[:5]}',
+                    })
 
     def _publish(self, targets):
         """下发一帧关节目标（JointCmd.name = URDF 关节名）。"""
@@ -91,12 +138,19 @@ class WalkerRobot:
             return
         from mc_task_msgs.msg import JointCmd
         msg = self._cmd_cls()
+        # SDK 侧校验指令时间戳：stamp 为空时命令会被静默丢弃（真机微动实测）。
+        try:
+            msg.header.stamp = self.node.get_clock().now().to_msg()
+        except Exception:
+            pass
+        msg.header.frame_id = ''
         for name, value in targets.items():
             entry = self.jm.BY_URDF.get(name)
             if not entry or entry['group'] not in self.jm.CONTROLLABLE_GROUPS:
                 continue
             cmd = JointCmd()
-            cmd.name = name
+            # C1 部分关节 SDK 名与 URDF 名不同（elbow_pitch/elbow_roll），按 SDK 名寻址
+            cmd.name = entry.get('sdk_name') or name
             cmd.control_mode = MODE_POSITION
             cmd.position = self.jm.clamp(name, float(value))
             msg.joint_cmd.append(cmd)

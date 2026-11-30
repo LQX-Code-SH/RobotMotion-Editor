@@ -5,7 +5,7 @@ Priority: optional
 Architecture: @ARCH@
 Maintainer: RobotMotion-Editor <noreply@local>
 Installed-Size: @INSTALLED_SIZE@
-Depends: nginx (>= 1.18), python3 (>= 3.10), python3-websockets, bash, coreutils
+Depends: nginx (>= 1.18), python3 (>= 3.10), python3-pip, bash, coreutils
 Recommends: iproute2
 Provides: robot-bridge, robot-web
 Replaces: robot-bridge, robot-web

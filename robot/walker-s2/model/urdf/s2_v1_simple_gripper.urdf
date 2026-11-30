@@ -977,19 +977,23 @@
     <child link="L_tool_link" />
     <origin xyz="-0.0460 -0.0201314 -0.03010" rpy="0 -1.5707963 0" />
   </joint>
-  <joint name="left_R_gripper_joint" type="prismatic">
-    <parent link="L_gripper_base_link" />
-    <child link="left_R_gripper_link" />
-    <origin xyz="0.0000136 0.024869 0.191" rpy="0 0 0" />
-    <axis xyz="0 1 0" />
-    <limit lower="-0.0215" upper="0.0215" effort="0" velocity="0" />
-  </joint>
+  <!-- DH/PGC 夹爪：同一夹爪两指物理运动方向相反，行程统一为 0~0.025。
+       0=完全张开（真机 pos=0.05），0.025=闭合（真机 pos=0）。
+       R 指 axis 取 (0 -1 0)，数值与 L 指同向取同值，mimic multiplier=1。 -->
   <joint name="left_L_gripper_joint" type="prismatic">
     <parent link="L_gripper_base_link" />
     <child link="left_L_gripper_link" />
     <origin xyz="0.0000136 -0.025131 0.191" rpy="0 0 0" />
     <axis xyz="0 1 0" />
-    <limit lower="-0.0215" upper="0.0215" effort="0" velocity="0" />
+    <limit lower="0" upper="0.025" effort="0" velocity="0" />
+  </joint>
+  <joint name="left_R_gripper_joint" type="prismatic">
+    <parent link="L_gripper_base_link" />
+    <child link="left_R_gripper_link" />
+    <origin xyz="0.0000136 0.024869 0.191" rpy="0 0 0" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0" upper="0.025" effort="0" velocity="0" />
+    <mimic joint="left_L_gripper_joint" multiplier="1" />
   </joint>
   <joint name="R_wrist_roll_link_to_R_gripper_base_link" type="fixed">
     <parent link="R_wrist_roll_link" />
@@ -1001,18 +1005,19 @@
     <child link="R_tool_link" />
     <origin xyz="0.0460 -0.0201314 0.0699948" rpy="0 1.5707963 0" />
   </joint>
-  <joint name="right_R_gripper_joint" type="prismatic">
-    <parent link="R_gripper_base_link" />
-    <child link="right_R_gripper_link" />
-    <origin xyz="0.0000136 0.024869 0.191" rpy="0 0 0" />
-    <axis xyz="0 1 0" />
-    <limit lower="-0.0215" upper="0.0215" effort="0" velocity="0" />
-  </joint>
   <joint name="right_L_gripper_joint" type="prismatic">
     <parent link="R_gripper_base_link" />
     <child link="right_L_gripper_link" />
     <origin xyz="0.0000136 -0.025131 0.191" rpy="0 0 0" />
     <axis xyz="0 1 0" />
-    <limit lower="-0.0215" upper="0.0215" effort="0" velocity="0" />
+    <limit lower="0" upper="0.025" effort="0" velocity="0" />
+  </joint>
+  <joint name="right_R_gripper_joint" type="prismatic">
+    <parent link="R_gripper_base_link" />
+    <child link="right_R_gripper_link" />
+    <origin xyz="0.0000136 0.024869 0.191" rpy="0 0 0" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0" upper="0.025" effort="0" velocity="0" />
+    <mimic joint="right_L_gripper_joint" multiplier="1" />
   </joint>
 </robot>

@@ -1,5 +1,7 @@
 # Dependencies
 node_modules/
+# 项目使用 pnpm；避免 npm 锁文件混入
+package-lock.json
 
 # Build output
 dist/

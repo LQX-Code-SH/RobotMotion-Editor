@@ -6,7 +6,8 @@
 > TienKung Pro 已在本机（Ubuntu 22.04 / Humble / `ROS_DOMAIN_ID=0`）完成真机核对，
 > 控制/状态、灵巧手、头部相机（RGB/深度）、关节面板（每手仅 6 个主动自由度）与 `.deb`
 > 安装包均已打通；腰/背相机因跨机 DDS 大帧分片重组失败，已从前端下架（链路修复后再恢复）。
-> S2 / C1 仍为离线骨架，待真机验证。
+> **S2 桥接适配已完成（离线单测通过），待真机微动验证**；C1 仍为离线骨架，后续适配。
+> S2 部署目标是 ARM 容器 `ubt-11-3`（vision 板）；半身开发者模式按固件能力自动显示/隐藏。
 
 ## 1. 背景与现状
 
@@ -42,9 +43,9 @@ bridge/dex/
     __init__.py              # 机型注册表 model → 目录；bootstrap() 注入 sys.path
     tienkung_dex/            # Dex（已打通）：joint_map / dex_robot / dex_hands / dex_camera / backend.py
     tienkung_pro/            # Pro（已适配）：joint_map / pro_robot / pro_hands / pro_camera / backend.py
-    walker_s2/               # S2（骨架已备）：joint_map / backend.py（含 PGC 夹爪）
-    walker_c1/               # C1（骨架已备）：joint_map / backend.py
-    _walker_common/          # Walker 家族共享 walker_robot / walker_hands
+    walker_s2/               # S2（适配完成）：joint_map / backend.py / s2_camera.py（PGC 夹爪 + shm_msgs 相机）
+    walker_c1/               # C1（骨架，后续适配）：joint_map / backend.py
+    _walker_common/          # Walker 家族共享 walker_robot / walker_hands / developer_mode
 ```
 
 每个机型目录的 `backend.create_backends(node, args, log)` 返回 `(robot, hands, cameras)`，
@@ -268,7 +269,7 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 
 - 桥接：`BaseHands` + `create_hands(node, vendor, log)` 工厂已是抽象点（`dex_hands.py:125-130,329-337`）。新末端实现同一接口（`describe` / `get_state` / `set_normalized` / `clear_error`），在工厂注册即可，协议层不动
 - 前端：`handPoseFromState()` / `planHandMove()`（`robotMotion.js:325-403`）按 `jointMap` 数组逐通道换算，`normalizeJointValue()` / `denormalizeJointValue()` 做 0..1 ↔ 关节限位映射
-- **夹爪 `pgc-gripper` 无需专门的标量分支**（实施中修正了原判断）：`jointMap` 为单元素时，现有数组路径把单值 0..1 按夹爪关节 lower/upper 映射为开合角，语义正确。桥接侧 `backend.py` 的 `_GripperHands` 负责把归一化值转成 `GripCmd`。已加单测 `pgc-gripper single channel uses the existing array path` 固化此约定
+- **夹爪 `pgc-gripper` 无需专门的标量分支**（实施中修正了原判断）：`jointMap` 为单元素，映射到 URDF 主动指 `*_L_gripper_joint`。四个夹爪关节行程统一为 `0~0.025`，`0`=完全张开、`0.025`=闭合；`*_R_gripper_joint` 的 `axis` 取 `(0,-1,0)`，数值与 L 指相同、`mimic multiplier=1`，两指物理方向相反。前端沿用"归一化 0=张开、1=闭合"口径；桥接侧 `_GripperHands` 反向映射到设备 `GripCmd.pos`：`0.05`=张开、`0`=闭合。已加单测固化此约定
 
 **校验时机**：握手（防错配）→ 预览变体切换（重校验）→ 下发前（通道数一致性，见 `RobotConnectionUI.js:474-488`）。
 
@@ -295,11 +296,11 @@ SDK 常量层手部差异更大：`L_thumb_cmp_joint` ↔ SDK `left_thumb_swing`
 
 默认配置（真机现状，换手后必须同步）：
 
-- `robot/walker-tienkung-dex/profile.json`：`assets.urdf` 与 `assets.variants[brainco].default` 指向 brainco；`bridge.deploy.hand = "brainco"`。
-- `packaging/robot-editor.conf`：`BRIDGE_HAND=brainco`（安装后落 `/etc/robot-editor/bridge.conf`）。
+- `robot/walker-tienkung-dex/profile.json`：`assets.urdf` 与 `assets.variants[brainco].default` 指向 brainco（预览默认），`bridge.deploy.hand = "auto"`（按话题探测真机手型，未装末端 → NoHands）。
+- `packaging/robot-editor.conf`：不写死手型；机型默认 `BRIDGE_HAND=auto` 由 `bridge.default` 提供，现场真装手型才需要覆盖。
 - `bridge/deploy/manifest.json` 由 profile 生成，`tienkung_dex.config.BRIDGE_HAND` 自动跟随。
 
-前端自动对齐：`validateEndEffector()` 发现真机 `hands.type` 不在预览变体清单时，调用 `RobotCatalogUI.selectByEndEffectorType()` 切到同机型的匹配变体（`pickEndEffectorEntry()` 优先同 model），切换后重新校验；找不到匹配才保持"禁用手部、上肢可用"。手部关节（含 URDF mimic 的 distal/dip）不再参与 `validateJointMatch()`，避免假告警。
+前端只告警不自动切换：`validateEndEffector()` 发现真机 `hands.type` 不在预览变体清单时，禁用手部控制并打印警告，提示用户在左上角机型下拉中手动选择匹配变体；预览机型完全由用户决定。手部关节（含 URDF mimic 的 distal/dip 与 S2 夹爪随动指）不再参与 `validateJointMatch()`，避免假告警。
 
 **启动期自动识别（无感换手）**
 
@@ -347,9 +348,9 @@ Walker 家族可直接借鉴 UBTECH 侧 `ros2_walker_c1_bridge.py` + `chunk_proc
 
 | 末端类型 | 类型名 | 通道 | 控制话题 | 桥接实现 | 前端换算 |
 |---|---|---|---|---|---|
-| V4 7DOF 手 | `walker-6-mcp` | 6 | `/mc/{side}_hand/command` `JointCommand` | `BaseHands` 实现 | 多指数组（现有路径） |
-| V3 手 | `walker-6-mcp` | 6 | 同上 | 同上 | 同上 |
-| PGC 夹爪 | `pgc-gripper` | 1 | `/ecat/{side}_grip/cmd` `GripCmd` | 骨架已备 `_GripperHands`（真机待核对话题） | 复用现有数组路径（4.2.1） |
+| V4 7DOF 手 | `walker-7-mcp` | 7 | `/mc/{side}_hand/command` `JointCommand` | `WalkerHands`（按名寻址 + `names[]`，rad 限位换算） | 多指数组（现有路径） |
+| V3 手 | `walker-6-mcp` | 6 | 同上 | 同上（跳过 `thumb_pip`） | 同上 |
+| PGC 夹爪 | `pgc-gripper` | 1 | `/ecat/{side}_grip/cmd` `GripCmd` | `_GripperHands`（`pos/vel/force/init/mode`，真机待核开合方向） | 复用现有数组路径（4.2.1） |
 | clamp | `none`（不可控） | 0 | — | 不实现 | 禁用手部 UI |
 | 无末端 | `none` | 0 | — | 不实现 | 禁用手部 UI |
 
@@ -357,7 +358,9 @@ Walker 家族可直接借鉴 UBTECH 侧 `ros2_walker_c1_bridge.py` + `chunk_proc
 - C1 的 `walker_c1.urdf` 预览变体绑定 `none`，`walker_c1_with_hands.urdf` 绑定 `walker-6-mcp`
 - 夹爪桥接骨架 `_GripperHands` 已备在 `models/walker_s2/backend.py`，前端复用现有数组路径（无需标量分支）；真机只需核对 `GripCmd` 话题与行程口径
 
-真机实装末端由桥接启动时探测（S2 需切 SDK 控制器 / C1 需 `half_sdk`），握手时与用户所选预览变体的绑定类型比对，不一致则禁用手部控制并提示，不阻断上肢。
+真机实装末端由桥接启动时探测（S2 需切 SDK 控制器 / C1 需 `half_sdk`），握手时与用户所选预览变体的绑定类型比对，不一致则禁用手部控制并提示，不阻断上肢。S2 的 `BRIDGE_HAND=auto` 先探 `/ecat/{left,right}_grip/state`（DH/PGC 夹爪），无夹爪再按 `/mc/left_hand/joint_states` 的通道数判 V3/V4，都没有按无末端/固定夹具处理（`type=none`，不创建任何手部命令通道）；当前真机有夹爪状态话题时自动报 `pgc-gripper`，未装末端或固定夹具不会误报 V4 手。显式覆盖仍可用 `gripper`/`v3`/`v4`/`none`。
+
+其他机型同口径：Dex `auto` 在启动窗口内探不到驱动 → `NoHands`；Pro `auto` 以及显式 `inspire` 未发现 Inspire 驱动订阅时也降级为 `BaseHands(type=none)`；C1 默认 `none` 或 `auto` 下没有 `/mc/left_hand/joint_states` 发布端时创建 `_NoHands`，不会再无条件装配 6 通道手。四款机型默认均为 `BRIDGE_HAND=auto`，未装末端不会误报成任意手型。
 
 ### 4.5 阶段 4 — 安装方案
 
@@ -410,7 +413,7 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 **待真机阶段执行的验证**：
 
 - [ ] 桥接在缺少 profile.json 时仍能启动（回退生效）
-- [x] 末端错配自动对齐：预览选 inspire / 真机报 `brainco-6-raw` 时自动切到 brainco 变体并恢复手部控制（`pickEndEffectorEntry` 单测）
+- [x] 末端错配只告警：预览选 inspire / 真机报 `brainco-6-raw` 时保留用户预览，禁用手部并提示手动切换（`pickEndEffectorEntry` 单测仍覆盖类型映射）
 - [x] 强脑手反馈解析（2026-11-25 真机只读）：`/right_hand/motor_status` 30Hz、`positions=[400,400,50,49,50,50]` → 归一化 `[0.399,0.399,0.049,...]`、`ageMs` 正常；离线单测覆盖 0 / 65535 / numpy ndarray
 - [x] `--hand auto` 图探测：真机同时装两套消息包时命中 `brainco-6-raw`
 - [x] auto 启动窗口：驱动已在时约 2s 命中（真机实测 `订阅者 [1, 1] → BrainCo`）；超时返回 `NoHands`；SIGTERM 可立即打断等待（单测覆盖）
@@ -464,3 +467,51 @@ robot-editor-<model>_<ver>_<arch>.deb    每机型：ROS2 消息包 + SDK + back
 | S2 夹爪话题（离线源） | `/home/liu/work/UBTECH-IL-LAB/ubt_IL/walker_s2/.../ecat_task_msgs/msg/GripCmd.msg` |
 | 相机 relay | `/data/work/robot_viewer/bridge/dex/models/tienkung_dex/dex_camera.py:31-42` |
 | URDF/USD 模型 | `/home/liu/work/UBTECH-IL-LAB/ubt_sim/assets/robots/` |
+| S2 真机控制（离线源） | `/Users/liu/work/Thinker-IL-LAB/ubt_IL/walker_s2/`（robot_control/constants.py、robot_control.py、sdk-guide.md） |
+
+## 6. Walker S2 真机部署（ARM 容器 ubt-11-3）
+
+### 6.1 部署环境事实
+
+- `ubt-11-2` = motion 板（x86_64，运控容器），`ubt-11-3` = vision 板（aarch64，Orin GPU）。
+- 两者都是 Docker 容器（overlay 根、PID 1 = bash、**无 systemd**、host 网络 + host IPC）。
+- 两容器均装 ROS Humble + CycloneDDS，`ROS_DOMAIN_ID=0` 下看到同一张话题图。
+- 部署选 **ARM 容器 `ubt-11-3`**：包架构匹配（arm64）、相机资源集中（`shm_msgs` 预编译、MJPEG 服务）、大内存/磁盘、规避跨板 DDS 大帧问题。
+- 相机话题 `shm_msgs/Image1m|2m|6m`（双目 1920×1536，约 6MB/帧）。
+
+### 6.2 一次性前置准备
+
+1. **容器持久化**：给 `ubt-11-3` 增加 bind mount（宿主目录 `/home/walker/robot-editor/{opt,www,etc,logs}` → 容器内 `/opt/robot-editor`、`/var/www/robot-editor`、`/etc/robot-editor`、`/var/log/robot-editor`），否则 `.deb` 安装内容随容器重建丢失。
+2. **装消息包**：`ros-humble-walker-s2-msgs_0.1.8_arm64.deb`（含 `mc_task_msgs`/`mc_state_msgs`/`shm_msgs`）；`ecat_task_msgs` 从 `/opt/demo/Walker_S2/depend_msgs/ecat_task_msgs` 源码 colcon 编译。
+3. **只读预检**：`bash scripts/preflight-walker-s2.sh`（默认 SSH `ubt-11-3`），确认 ROS/消息包/话题服务/端口/sudo 全部就绪，全程不下发任何控制指令。
+
+容器重建后无需手工逐步安装：deb 的 `Depends` 已改为 `python3-pip`（不再依赖不兼容的 apt `python3-websockets 9.1`），`postinst` 会自动 pip 安装 `websockets>=11,<15`；deb 自带 `/usr/share/robot-editor/container-start.sh` 与 `/usr/share/robot-editor/recover-container.sh`。恢复流程：
+```
+sudo apt install ./robot-editor_<ver>_arm64.deb
+sudo robot-editor set-model walker_s2
+bash /usr/share/robot-editor/recover-container.sh /path/to/robot-editor_<ver>_arm64.deb
+```
+
+### 6.3 启动（无 systemd）
+
+- .deb 按标准路径安装（`ROS_SETUP` 在 `/etc/robot-editor/bridge.conf` 设为 `/opt/ros/humble/setup.bash`），但 `robot-editor.service` 不生效。
+- 用 `scripts/container-start-walker-s2.sh`：加载 `/etc/container_env` + ROS setup + 源码编译的工作空间 setup，通过 `robot-editor _exec` 合并机型默认与现场覆盖后拉起 bridge（PID 写 `/tmp/robot-editor-bridge*.pid`）和 nginx。`--check` 参数只做检查不启动。直接调用 `dex_bridge.py` 会绕过 `bridge.conf`，手型会回落到 `auto`。
+- 末端默认：S2 安装包内 `walker_s2/bridge.default` 为 `BRIDGE_HAND=auto`，由后端话题探测决定：探到 `/ecat/*_grip/state` → `pgc-gripper`；探到手状态通道 → `walker-6-mcp`/`walker-7-mcp`；都没有 → `none`。前端不改用户预览，只在不匹配时告警；当前真机有夹爪时应手动选 `walker-s2-gripper`。现场换 V3/V4 压缩手或固定夹具时，在 `/etc/robot-editor/bridge.conf` 显式覆盖 `BRIDGE_HAND=v3|v4|none`。
+
+### 6.4 开发者模式（前端按钮）
+
+- 真机服务：`/sys/task/developer_mode`（全身）、`/sys/task/upper_body_sdk_mode`（半身）；状态话题对应 `/sys/state/walker_mode`、`/sys/state/upper_body_sdk_mode`（`std_msgs/Bool`）。
+- **半身模式按固件能力自动适配**：服务存在才显示按钮；旧固件无半身服务时自动隐藏。
+- **互锁**：全身/半身禁止直接互切，必须先退出回普通模式（按 sdk-guide.md 第 4 节）。
+- 前端双重确认（弹窗 + 输入确认短语），桥接侧校验空闲态（未使能、非执行、非急停）并写审计日志。
+- 切换前置条件（必须现场确认）：急停松开、伺服上电、机器人已回零、专人守护。
+
+### 6.5 上真机动作前的验证顺序
+
+1. 只读预检脚本通过（消息包全部可导入、SDK 话题或服务状态符合预期）。
+2. 桥接 `--dry-run` 及 6 个 S2 单测 + 6 个开发者模式单测通过（离线已完成）。
+3. 真机只读握手：只订阅不 enable，确认 17 关节状态可解析、`state_age < 1s`。
+4. 在 motion 板切 SDK 控制器（`start_mc_client` + `switch_controller config_mc_walker_s2_v1_sps`），确认 `/mc/sdk/robot_state` 出现 publisher。
+5. 单关节 0.05 rad 微动核对 `elbow_roll` 映射；V4 手逐指核对 URDF 映射；夹爪开合方向确认。
+6. 开发者模式按钮验证（空闲态拒绝、双重确认、全身切换、互锁）。
+7. 相机逐路订阅确认消息类型与 JPEG 推流帧率 ≥10fps。

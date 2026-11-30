@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { pickEndEffectorEntry } from '../../src/features/robot/RobotCatalogUI.js';
 
 const ENTRIES = [
@@ -51,4 +52,17 @@ test('pickEndEffectorEntry tolerates entries without endEffectorTypes', () => {
         { id: 'brainco', model: 'walker-tienkung-dex', endEffectorTypes: ['brainco-6-raw'] }
     ];
     assert.equal(pickEndEffectorEntry(entries, 'brainco-6-raw')?.id, 'brainco');
+});
+
+test('Walker S2 V4 hand variant remains selectable when walker-7-mcp is reported', () => {
+    const index = JSON.parse(readFileSync(new URL('../../robot/index.json', import.meta.url), 'utf8'));
+    const entry = pickEndEffectorEntry(index.robots, 'walker-7-mcp', 'walker-s2');
+    assert.equal(entry?.id, 'walker-s2-hand_v4');
+});
+
+test('Walker S2 DH/PGC gripper maps to the gripper preview and is default', () => {
+    const index = JSON.parse(readFileSync(new URL('../../robot/index.json', import.meta.url), 'utf8'));
+    const entry = pickEndEffectorEntry(index.robots, 'pgc-gripper', 'walker-s2');
+    assert.equal(entry?.id, 'walker-s2-gripper');
+    assert.equal(entry?.default, true);
 });

@@ -41,7 +41,7 @@
       "displayName": "Walker S2",
       "endEffector": "gripper",
       "urdf": "robot/walker-s2/model/urdf/s2_v1_simple_gripper.urdf",
-      "default": false,
+      "default": true,
       "endEffectorTypes": [
         "pgc-gripper"
       ]
@@ -65,9 +65,9 @@
       "displayName": "Walker S2",
       "endEffector": "hand_v4",
       "urdf": "robot/walker-s2/model/urdf/s2_v1_simple_hand_v4.urdf",
-      "default": true,
+      "default": false,
       "endEffectorTypes": [
-        "walker-6-mcp"
+        "walker-7-mcp"
       ]
     },
     {

@@ -21,6 +21,7 @@ REQUIRED = [
     'BRIDGE_MAX_SPEED', 'BRIDGE_HAND_PROBE_TIMEOUT',
     'BRIDGE_RELEASE_AFTER', 'BRIDGE_EXTRA',
 ]
+OPTIONAL = ['BRIDGE_RATE']  # 仅 S2 声明（300Hz）；其他机型留空按桥接默认 50Hz
 SAFE_KEY = re.compile(r'^[A-Z][A-Z0-9_]*$')
 SAFE_ID = re.compile(r'^[a-z0-9_]+$')
 
@@ -63,6 +64,9 @@ def main():
             if not SAFE_KEY.fullmatch(key):
                 raise SystemExit(f'非法配置键: {key}')
             lines.append(f'{key}={shell_value(value)}')
+        for key in OPTIONAL:
+            if key in defaults:
+                lines.append(f'{key}={shell_value(defaults[key])}')
 
         ports = firmware.get('ports') or {}
         for key, port_key in (

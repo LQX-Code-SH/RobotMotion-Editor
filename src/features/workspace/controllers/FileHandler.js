@@ -312,7 +312,12 @@ export class FileHandler {
      */
     async loadModelFromUrl({ url, name } = {}) {
         const absoluteUrl = new URL(url, document.baseURI).href;
-        const response = await fetch(absoluteUrl);
+        // 模型资源路径不带版本号，nginx 对 /robot/ 有 7 天强缓存；
+        // no-store 确保部署后普通刷新即可拿到最新 URDF。
+        const response = await fetch(absoluteUrl, {
+            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache' }
+        });
         if (!response.ok) {
             throw new Error(`下载模型失败: HTTP ${response.status}`);
         }

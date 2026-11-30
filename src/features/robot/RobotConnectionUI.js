@@ -3,7 +3,9 @@ import { RobotCameraUI } from './RobotCameraUI.js';
 import {
     filterSyncPose,
     hasPoseChanged,
+    interpolatePose,
     missingSyncJointStates,
+    syncInterpolationDuration,
     syncJointNames,
     HAND_STREAM_INTERVAL_MS,
     HAND_SYNC_EPSILON,
@@ -20,10 +22,12 @@ import {
     TRAJECTORY_FPS,
     clampSpeedDeg,
     degToRad,
+    gripperNormalizedTargets,
     handPoseFromState,
     homeTargetsFor,
     inferJointGroup,
     isUpperBodyGroup,
+    normalizeJointValue,
     planClipHands,
     planHandMove,
     planHandRamp,
@@ -33,6 +37,16 @@ import {
     selectUpperBodyTargets,
     upperBodyJointNames
 } from './robotMotion.js';
+
+/**
+ * 开发者模式按钮的显示态。
+ * 连接初期状态话题可能未就绪（mode=unknown），此时 enabled=false 应按普通模式
+ * 处理，否则“进入开发者模式”按钮会被 hidden 掉，用户看不到切换入口。
+ */
+export function developerModeDisplayState(info) {
+    if (info?.mode === 'full' || info?.mode === 'upper') return info.mode;
+    return info?.enabled === true ? 'full' : 'normal';
+}
 
 /** 真机同步控制下的拖拽末端限速（与驱动 spd≈1.5 rad/s 匹配，避免目标跑在真机能力之外）。 */
 const TELEOP_EE_MAX_SPEED = 0.3;          // m/s
@@ -63,18 +77,13 @@ export class RobotConnectionUI {
         animationWorkspace,
         sceneManager,
         endEffectorIKControls = null,
-        robotGhost = null,
-        onEndEffectorMismatch = null
+        robotGhost = null
     }) {
         this.poseController = poseController;
         this.animationWorkspace = animationWorkspace;
         this.sceneManager = sceneManager;
         this.endEffectorIKControls = endEffectorIKControls;
         this.robotGhost = robotGhost;
-        // (type, model) => Promise<boolean>：真机末端与预览变体不匹配时，
-        // 由外部（机型选择器）尝试切换到匹配的预览模型。
-        this.onEndEffectorMismatch = onEndEffectorMismatch;
-        this._autoAligningEndEffector = false;
         this.ghostVisible = true;
         this.onDeviceChange = null;   // (device|null) 连接建立/断开时通知外部（如部署面板同步端口）
 
@@ -86,6 +95,11 @@ export class RobotConnectionUI {
         this.lastJointStates = null;     // 最近一帧真机关节状态（一次性读取 / 幽灵层）
         this.syncControlEnabled = false; // 视口操作 -> 真机同步控制
         this._syncTimer = null;
+        this._jointInterpTimer = null;
+        this._jointInterpFrom = null;
+        this._jointInterpTo = null;
+        this._jointInterpStart = 0;
+        this._jointInterpDuration = 60;
         this._lastSentPose = null;
         this._syncEnableToken = 0;       // 等待遥测期间取消开启同步的令牌
         this._syncSuspended = false;     // 轨迹执行期间暂停下发
@@ -173,6 +187,17 @@ export class RobotConnectionUI {
         $('robot-read-pose-btn')?.addEventListener('click', () => this.syncPoseFromRobot());
         $('robot-stop-btn')?.addEventListener('click', () => this.stopRobot());
         $('robot-estop-btn')?.addEventListener('click', () => this.emergencyStop());
+        // Walker 系列：全身/半身开关常驻，固件不支持的模式置灰而不是隐藏。
+        const bindDevSwitch = (id, mode) => {
+            $(id)?.addEventListener('change', async (event) => {
+                const input = event.target;
+                const requested = input.checked;
+                const ok = await this.setDeveloperMode(mode, requested);
+                if (!ok) input.checked = !requested;
+            });
+        };
+        bindDevSwitch('robot-dev-mode-full-switch', 'full');
+        bindDevSwitch('robot-dev-mode-upper-switch', 'upper');
 
         $('robot-motion-speed')?.addEventListener('change', (e) => {
             const value = clampSpeedDeg(e.target.value);
@@ -357,6 +382,7 @@ export class RobotConnectionUI {
                 this.appendLog('warning', '真机同步控制已开启：视口操作会实时下发到真机（关节 50Hz，手指 20Hz 走独立通道），请确认机器人周围无人。');
             }
         } else {
+            this._clearJointInterpolation();
             this._lastSentPose = null;
             this._lastSentHandTargets = null;
             if (this._handStreamTimer) {
@@ -453,9 +479,7 @@ export class RobotConnectionUI {
         if (!jointsChanged && !handsChanged) return;
 
         if (jointsChanged) {
-            this._lastSentPose = targets;
-            // 50Hz 流式不等 ack：request() 以消息 type 作 key，高频会互相覆盖
-            this.client.sendJointTargetsNoAck(targets);
+            this._startJointInterpolation(targets);
         }
 
         if (handsChanged) {
@@ -467,6 +491,45 @@ export class RobotConnectionUI {
                 this._scheduleHandStream(handTargets, wait);
             }
         }
+    }
+
+    /**
+     * 把一次拖拽目标拆成 smoothstep 序列，20ms 一帧下发。
+     * 时长按位移自适应（60~120ms）：小步保跟随、大步抑跳变。
+     * 连续拖动时始终从最近已发送帧重新插值，避免队列堆积与尾帧跳变。
+     */
+    _startJointInterpolation(targets) {
+        const from = { ...(this._lastSentPose || {}) };
+        this._jointInterpTo = { ...targets };
+        this._jointInterpFrom = from;
+        this._jointInterpStart = performance.now();
+        this._jointInterpDuration = syncInterpolationDuration(from, targets);
+        if (this._jointInterpTimer) return;
+
+        const tick = () => {
+            this._jointInterpTimer = null;
+            if (!this.syncControlEnabled || this._syncSuspended || !this.client?.connected) return;
+            const to = this._jointInterpTo || {};
+            const alpha = (performance.now() - this._jointInterpStart) / this._jointInterpDuration;
+            const frame = interpolatePose(this._jointInterpFrom, to, alpha);
+            // 50Hz 流式不等 ack：request() 以消息 type 作 key，高频会互相覆盖
+            this.client.sendJointTargetsNoAck(frame);
+            this._lastSentPose = frame;
+            if (alpha < 1) {
+                this._jointInterpTimer = setTimeout(tick, SYNC_SEND_INTERVAL_MS);
+            } else {
+                this._jointInterpTo = { ...to };
+                this._lastSentPose = { ...to };
+            }
+        };
+        tick();
+    }
+
+    _clearJointInterpolation() {
+        if (this._jointInterpTimer) clearTimeout(this._jointInterpTimer);
+        this._jointInterpTimer = null;
+        this._jointInterpFrom = null;
+        this._jointInterpTo = null;
     }
 
     _sendHandStream(targets) {
@@ -512,6 +575,12 @@ export class RobotConnectionUI {
     _handTargetsFromPose(pose) {
         if (this._endEffectorMismatch) return null;
         if (!this.device?.hands?.sides) return null;
+        const gripper = gripperNormalizedTargets({
+            hands: this.device.hands,
+            pose,
+            ranges: this._modelJointRanges()
+        });
+        if (gripper) return gripper;
         const plan = planHandMove({
             hands: this.device.hands,
             ranges: this._handJointRanges(),
@@ -719,7 +788,7 @@ export class RobotConnectionUI {
      * - 真机 type 在清单内 → 通过
      * - 不匹配 → 禁用手部控制，但上肢仍可用
      */
-    validateEndEffector({ autoAlign = false } = {}) {
+    validateEndEffector() {
         const type = this.device?.hands?.type;
         const allowed = this.expectedEndEffectorTypes;
         const wasMismatch = this._endEffectorMismatch === true;
@@ -735,37 +804,9 @@ export class RobotConnectionUI {
         }
         this._endEffectorMismatch = true;
         this.appendLog('warning',
-            `真机末端（${type}）与当前预览机型支持的末端不匹配，已禁用手部控制；上肢关节不受影响。`);
-        // 仅在连接握手时自动对齐（换手后页面仍停在旧变体是最常见原因）；
-        // 用户手动切到不匹配变体时只告警，不强行切回，尊重显式选择。
-        if (autoAlign) this._tryAutoAlignEndEffector(type);
+            `真机末端（${type}）与当前预览机型支持的末端不匹配，已禁用手部控制；上肢关节不受影响。`
+            + '请在左上角机型下拉中手动选择与真机末端一致的预览变体。');
         return false;
-    }
-
-    /**
-     * 真机末端与预览变体不匹配时，请外部把预览切到匹配变体。
-     *
-     * 只在能匹配到变体时切换；切换完成后重新校验，手部控制随即可用。
-     * 全程不阻断上肢控制，失败仅提示用户手动选择。
-     */
-    async _tryAutoAlignEndEffector(type) {
-        if (!this.onEndEffectorMismatch || this._autoAligningEndEffector) return;
-        this._autoAligningEndEffector = true;
-        try {
-            const switched = await this.onEndEffectorMismatch(type, this.device?.model || null);
-            if (!switched) {
-                this.appendLog('warning',
-                    `未找到与真机末端（${type}）匹配的预览变体，请在左上角机型下拉中手动选择。`);
-                return;
-            }
-            this.appendLog('system',
-                `已自动切换预览末端为真机实装类型（${type}），手部控制恢复可用。`);
-            if (this.client?.connected) this.validateEndEffector();
-        } catch (err) {
-            this.appendLog('warning', `自动切换预览末端失败：${err?.message || err}`);
-        } finally {
-            this._autoAligningEndEffector = false;
-        }
     }
 
     _onConnected(welcome, url) {
@@ -780,12 +821,22 @@ export class RobotConnectionUI {
                 + `左 ${handInfo.sides?.left?.count || 0} / 右 ${handInfo.sides?.right?.count || 0} 通道）`);
         }
         this.validateJointMatch();
-        // 连接握手时允许自动切到与真机末端匹配的预览变体
-        this.validateEndEffector({ autoAlign: true });
+        // 只提示末端错配；预览变体始终由用户在左上角机型下拉中决定。
+        this.validateEndEffector();
         this.cameraUI?.setConnected(true, welcome.cameras);
+        this._updateDevModeUI(welcome.developerMode);
         this._updateHomeInfo();
-        // 面板不再提供使能按钮：连接后自动使能，失败只告警不阻断连接
-        this._autoEnable();
+        // Walker S2/C1：普通模式下 SDK 关节遥测与指令通道均不可用，
+        // 此时自动使能只会留下"已使能但无遥测"的假状态，还会阻止切换开发者模式。
+        const devMode = welcome.developerMode;
+        if (devMode?.supported && devMode.enabled !== true) {
+            this.appendLog('warning',
+                '真机处于普通模式，SDK 关节遥测/控制不可用，已跳过自动使能。'
+                + '请先在「开发者模式」分区切换，切换成功后会自动使能并读取姿态。');
+        } else {
+            // 其他机型 / 已进入开发者模式：连接后自动使能，失败只告警不阻断连接
+            this._autoEnable();
+        }
         // 连接后自动读取一次真机姿态，保证 3D 视口与实际机器人一致
         this._autoSyncPoseOnce();
     }
@@ -796,6 +847,13 @@ export class RobotConnectionUI {
      * 避免自动读取漏掉手指。期间若用户已开启流式同步则跳过，避免覆盖同步控制。
      */
     async _autoSyncPoseOnce() {
+        const devMode = this.device?.developerMode;
+        if (devMode?.supported && devMode.enabled !== true) {
+            this.appendLog('warning',
+                '真机未进入开发者模式，SDK 关节遥测不会发布，已跳过自动读取姿态。'
+                + '请在「开发者模式」分区切换后重试。');
+            return;
+        }
         const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
         const result = await this._waitForSyncTelemetry();
         if (!this.client.connected || !this.device || this.syncControlEnabled) return;
@@ -858,6 +916,7 @@ export class RobotConnectionUI {
 
     disconnect() {
         const wasConnected = Boolean(this.device);
+        this._clearJointInterpolation();
         this._cancelMotion();
         // release:false：下面统一发一次失能，避免两条分支各发一遍
         this.setSyncControl(false, { silent: true, release: false });
@@ -871,11 +930,111 @@ export class RobotConnectionUI {
         this._lastStatusAt = 0;
         this.device = null;
         this.cameraUI?.setConnected(false);
+        this._updateDevModeUI(null);
         this._updateHomeInfo();
         this.client.close();
         this._setState('idle');
         this.onDeviceChange?.(null);
         if (wasConnected) this.appendLog('system', '已断开连接。');
+    }
+
+    /** 根据 welcome/status 的 developerMode 字段更新分区显示。 */
+    _updateDevModeUI(info) {
+        const section = document.getElementById('robot-dev-mode-section');
+        if (!section) return;
+        // 开发者模式开关只对 Walker S2/C1 展示；后端 supported 也是这两款机型提供。
+        const model = String(this.device?.model || '');
+        const isWalker = /^walker[-_]?(s2|c1)$/i.test(model);
+        section.hidden = !(info?.supported && isWalker) || !this.device;
+        if (section.hidden) return;
+
+        const current = developerModeDisplayState(info);
+        const labels = { normal: '普通模式（内置运控）', full: '全身开发者模式',
+            upper: '半身开发者模式', unknown: '未知（状态未就绪）' };
+        const state = document.getElementById('robot-dev-mode-state');
+        if (state) state.textContent = `当前模式：${labels[current] || current}`;
+
+        const modes = info.modes || {};
+        const fullAvail = modes.full?.available === true;
+        const upperAvail = modes.upper?.available === true;
+        const setSwitch = (id, active, available) => {
+            const input = document.getElementById(id);
+            if (!input) return;
+            input.checked = current === active;
+            input.disabled = this._devModePending || !available
+                || (current !== 'normal' && current !== active);
+            input.title = available
+                ? (current === active ? '点击退出' : '点击开启')
+                : '当前固件未提供对应 service';
+        };
+        setSwitch('robot-dev-mode-full-switch', 'full', fullAvail);
+        setSwitch('robot-dev-mode-upper-switch', 'upper', upperAvail);
+
+    }
+
+    /** 开发者模式切换：双重确认 + 前置条件提示 + 桥接侧空闲态/互锁校验。 */
+    async setDeveloperMode(mode, enabled) {
+        const label = mode === 'upper' ? '半身开发者模式' : '全身开发者模式';
+        const confirmText = enabled
+            ? `确认进入${label}` : `确认退出${label}`;
+        const warning = enabled
+            ? `进入${label}。\n`
+              + '请先确认：急停按钮已松开、伺服已上电、机器人已回零，机器人已扶稳且有专人守护。\n'
+              + (mode === 'full'
+                ? '进入后内置运控、内置动作、导航均不可用，需自行接管全部关节。\n'
+                : '进入后导航失效，下半身保持平衡站立，仅上肢由 SDK 接管。\n')
+              + '全身/半身不可直接互切，须先退出回普通模式。\n\n只有确认无误才继续。'
+            : `退出${label}，内置运控将重新接管。\n`
+              + '请确认机器人处于安全姿态且 SDK 控制指令已停止。\n\n只有确认无误才继续。';
+        // 只保留一次确认；二次输入确认文本过于繁琐。桥接侧仍校验 confirm 短语，
+        // 这里在用户确认后自动带入，不降低服务端的审计约束。
+        if (!window.confirm(warning)) return false;
+        if (!this.client?.connected) {
+            this.appendLog('warning', '未连接真机，无法切换开发者模式。');
+            return false;
+        }
+        this._devModePending = true;
+        this._updateDevModeUI(this.device?.developerMode || this.client.status?.developerMode);
+        try {
+            const ack = await this.client.setDeveloperMode(mode, enabled, confirmText);
+            if (ack?.accepted) {
+                this.appendLog('system', enabled
+                    ? `已进入${label}。` : `已退出${label}，内置运控重新接管。`);
+                // 切换成功后状态话题可能晚一拍；等一帧再刷新模式并读取姿态。
+                setTimeout(async () => {
+                    this._devModePending = false;
+                    if (!this.client?.connected || !this.device) return;
+                    const status = this.client.status || {};
+                    const dm = status.developerMode;
+                    if (dm) this.device.developerMode = dm;
+                    this._updateDevModeUI(dm);
+                    if (enabled) {
+                        await this._autoEnable();
+                        await this._autoSyncPoseOnce();
+                        // 进入开发者模式后先对齐真机姿态，再自动打开同步控制；
+                        // 否则只使能不打开同步，拖动视口仍然不会下发，表现为“手臂不动”。
+                        if (!this.syncControlEnabled) {
+                            await this.setSyncControl(true, { silent: true });
+                            this.appendLog('system',
+                                '开发者模式已就绪：已读取真机姿态并自动打开「真机同步控制」，现在可以直接拖拽视口关节。');
+                        }
+                    } else {
+                        await this.setSyncControl(false, { silent: true });
+                        await this.client.disable();
+                    }
+                }, 800);
+                return true;
+            }
+            this._devModePending = false;
+            this.appendLog('error', `${label}切换失败：${ack?.reason || '未知原因'}`);
+            this._updateDevModeUI(this.device?.developerMode || this.client.status?.developerMode);
+            return false;
+        } catch (err) {
+            this._devModePending = false;
+            this.appendLog('error', `${label}切换异常：${err?.message || err}`);
+            this._updateDevModeUI(this.device?.developerMode || this.client.status?.developerMode);
+            return false;
+        }
     }
 
     updateConnectionInfo() {
@@ -1043,6 +1202,32 @@ export class RobotConnectionUI {
     /** 视口 → 手部归一化目标（含插值起点）。 */
     _planHandFromViewport() {
         if (this._endEffectorMismatch) return null;
+        const pose = this.poseController?.getPose?.() || {};
+        const gripper = gripperNormalizedTargets({
+            hands: this.device?.hands,
+            pose,
+            ranges: this._modelJointRanges()
+        });
+        if (gripper) {
+            const start = this._currentHandValues();
+            const sides = {};
+            let matched = 0;
+            for (const side of ['left', 'right']) {
+                if (!gripper[side]) continue;
+                sides[side] = {
+                    from: start[side] || [0],
+                    to: gripper[side],
+                    count: gripper[side].length
+                };
+                matched += 1;
+            }
+            return {
+                vendor: this.device?.hands?.vendor || 'gripper',
+                sides,
+                matched,
+                total: matched
+            };
+        }
         return planHandMove({
             hands: this.device?.hands,
             ranges: this._modelJointRanges(),
@@ -1728,6 +1913,7 @@ export class RobotConnectionUI {
         this.client.onStatus = (status) => {
             this._lastStatusAt = Date.now();
             this.updateConnectionInfo();
+            this._updateDevModeUI(status.developerMode);
             if (status.jointStates) {
                 this.lastJointStates = status.jointStates;
                 if (this.robotGhost && this.ghostVisible) {

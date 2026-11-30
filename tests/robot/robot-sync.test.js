@@ -4,6 +4,8 @@ import {
     filterSyncPose,
     hasPoseChanged,
     missingSyncJointStates,
+    interpolatePose,
+    syncInterpolationDuration,
     syncJointNames,
     SYNC_EPSILON
 } from '../../src/features/robot/robotSync.js';
@@ -80,4 +82,20 @@ test('hasPoseChanged ignores sub-epsilon jitter and detects real changes', () =>
 test('hasPoseChanged treats non-numeric values as changed', () => {
     assert.equal(hasPoseChanged({ a: 0 }, { a: Number.NaN }), true);
     assert.equal(hasPoseChanged({ a: 0 }, { a: undefined }), true);
+});
+
+test('interpolatePose uses smoothstep and handles first-frame joints', () => {
+    assert.deepEqual(interpolatePose({ a: 0 }, { a: 1 }, 0), { a: 0 });
+    assert.deepEqual(interpolatePose({ a: 0 }, { a: 1 }, 1), { a: 1 });
+    const mid = interpolatePose({ a: 0 }, { a: 1 }, 0.5).a;
+    assert.ok(Math.abs(mid - 0.5) < 1e-9);
+    const slowStart = interpolatePose({ a: 0 }, { a: 1 }, 0.25).a;
+    assert.ok(slowStart < 0.25, 'smoothstep should ease into the move');
+    assert.deepEqual(interpolatePose({ a: 0 }, { a: 1, b: 2 }, 0.5), { a: 0.5, b: 2 });
+});
+
+test('syncInterpolationDuration adapts to step size within 60-120ms', () => {
+    assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.01 }), 66);
+    assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.05 }), 90);
+    assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.3 }), 120);
 });

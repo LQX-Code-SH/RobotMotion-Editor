@@ -1,4 +1,8 @@
-import { isScalarJoint } from '../../../models/UnifiedRobotModel.js';
+import {
+    isGripperJoint,
+    isScalarJoint,
+    mirrorGripperJoint
+} from '../../../models/UnifiedRobotModel.js';
 import { ModelLoaderFactory } from '../../model-formats/loaders/ModelLoaderFactory.js';
 
 /**
@@ -71,6 +75,22 @@ export class PoseController {
         if (applyConstraints && this.sceneManager?.constraintManager) {
             this.projectConstraints([joint], { commit });
             appliedValue = joint.currentValue;
+        }
+
+        // S2 夹爪两指共用一个电机；URDF 中 R 指 axis 已反向、行程同为 0~0.025，
+        // 两指物理方向相反但数值同向，拖动任意一指时对侧指取同值。
+        // source='mirror' 让下游同步控制忽略这条派生事件，但关节面板会更新。
+        if (source !== 'mirror' && isGripperJoint(jointName)) {
+            const mirrorName = mirrorGripperJoint(jointName);
+            if (mirrorName && this.model?.joints?.has(mirrorName)) {
+                this.setJointValue(mirrorName, appliedValue, {
+                    source: 'mirror',
+                    commit: false,
+                    applyConstraints: false,
+                    render: false,
+                    measure: false
+                });
+            }
         }
 
         if (render) {

@@ -68,11 +68,23 @@ done
 ss -lun 2>/dev/null | grep -q ":45678 " && \
     echo "robot-editor: 警告：UDP 端口 45678（信标）已被占用" >&2
 
+# ---- Python 依赖：websockets >= 11 ----
+# Ubuntu 22.04 的 apt python3-websockets 是 9.1，与 Python 3.10 的 asyncio API 不兼容
+# （websockets.connect() 报 loop 参数错误）。改用 pip 安装兼容版本。
+if ! python3 -c 'import websockets, sys; sys.exit(0 if int(websockets.__version__.split(".")[0]) >= 11 else 1)' >/dev/null 2>&1; then
+    echo "robot-editor: 安装兼容版 websockets（>=11）..." >&2
+    if ! python3 -m pip install --no-input --disable-pip-version-check \
+        --upgrade 'websockets>=11,<15' >/dev/null; then
+        echo "robot-editor: 错误：websockets 安装失败，桥接无法启动" >&2
+        echo "             请手动执行：python3 -m pip install 'websockets>=11,<15'" >&2
+        exit 1
+    fi
+fi
+
 run_user=$(sed -n 's/^User=//p' "$UNIT" 2>/dev/null | head -1)
 if [ -n "$run_user" ] && command -v su >/dev/null 2>&1; then
     if ! su -s /bin/sh "$run_user" -c 'python3 -c "import websockets"' >/dev/null 2>&1; then
-        echo "robot-editor: 警告：用户 $run_user 下缺少 Python 模块 websockets" >&2
-        echo "             请执行：sudo apt install python3-websockets" >&2
+        echo "robot-editor: 警告：用户 $run_user 下无法导入 websockets" >&2
     fi
 fi
 

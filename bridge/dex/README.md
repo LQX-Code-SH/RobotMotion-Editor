@@ -73,7 +73,7 @@ python3 dex_bridge.py --dry-run
 | `--beacon-port` | `45678` | UDP 设备发现端口 |
 | `--model` | `walker-tienkung-dex` | 机型标识，决定加载 `models/<机型>/` 后端：`walker-tienkung-dex` / `walker-tienkung-pro` / `walker-s2` / `walker-c1` |
 | `--name` | `TienKung Dex` | 设备显示名 |
-| `--hand` | `auto` | 末端：`brainco` / `inspire` / `auto` / `none`；S2 夹爪用 `gripper` |
+| `--hand` | `auto` | 末端：`brainco` / `inspire` / `auto` / `none`；S2 另有 `gripper` / `v3` / `v4`，`auto` 先探夹爪再探压缩手，都没有按夹爪 |
 | `--rate` | `50` | 关节命令下发频率（Hz，SDK 要求 20~50 持续发布） |
 | `--telemetry-hz` | `20` | 状态回传频率 |
 | `--max-speed` | `1.2` | 目标斜坡最大角速度（rad/s） |

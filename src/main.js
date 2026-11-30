@@ -229,11 +229,7 @@ class App {
                 animationWorkspace: this.animationWorkspace,
                 sceneManager: this.sceneManager,
                 endEffectorIKControls: this.endEffectorIKControls,
-                robotGhost: this.robotGhost,
-                // 真机末端（如 brainco-6-raw）与预览变体不匹配时，自动切到匹配的变体。
-                // robotCatalogUI 在本对象之后创建，这里用箭头函数延迟取值。
-                onEndEffectorMismatch: (type, model) =>
-                    this.robotCatalogUI?.selectByEndEffectorType(type, { model }) ?? false
+                robotGhost: this.robotGhost
             });
             this.robotConnectionUI.init();
             window.robotConnectionUI = this.robotConnectionUI;

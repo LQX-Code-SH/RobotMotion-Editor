@@ -210,10 +210,15 @@ def _hand_driver_present(node, wait_s=3.0):
 def create_hands(node, vendor='auto', logger=print):
     if vendor == 'none':
         return BaseHands(node, logger)
-    if vendor == 'auto' and not _hand_driver_present(node):
-        logger('[pro-hands] 未发现 Inspire 手驱动订阅，按无手模式启动')
-        return BaseHands(node, logger)
     if vendor not in ('auto', 'inspire'):
         logger(f'[pro-hands] Pro 机型不支持手型 {vendor!r}，按无手模式启动')
         return BaseHands(node, logger)
-    return ProHands(node, logger)
+    # 显式 inspire 也要看驱动是否真的在：未装末端/固定夹具时不能上报 pro-6-norm。
+    if not _hand_driver_present(node):
+        logger('[pro-hands] 未发现 Inspire 手驱动订阅，按无手模式启动')
+        return BaseHands(node, logger)
+    try:
+        return ProHands(node, logger)
+    except Exception as exc:
+        logger(f'[pro-hands] Inspire 初始化失败，手部控制禁用：{exc}')
+        return BaseHands(node, logger)

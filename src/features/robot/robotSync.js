@@ -8,6 +8,26 @@
  */
 export const SYNC_SEND_INTERVAL_MS = 20;
 
+/**
+ * 同步控制关节插值时长边界（ms）。固定 180ms 太软、60ms 以下又跳，
+ * 因此按本帧最大位移自适应：小步短插值保跟随，大步稍长抑抖。
+ */
+export const SYNC_INTERP_MIN_MS = 60;
+export const SYNC_INTERP_MAX_MS = 120;
+const SYNC_INTERP_MS_PER_RAD = 600;
+
+/** 按两帧目标的最大关节位移计算插值时长（60~120ms）。 */
+export function syncInterpolationDuration(from, to) {
+    let maxDelta = 0;
+    for (const [key, target] of Object.entries(to || {})) {
+        const before = from?.[key];
+        if (!Number.isFinite(before) || !Number.isFinite(target)) continue;
+        maxDelta = Math.max(maxDelta, Math.abs(target - before));
+    }
+    const duration = SYNC_INTERP_MIN_MS + maxDelta * SYNC_INTERP_MS_PER_RAD;
+    return Math.min(SYNC_INTERP_MAX_MS, Math.max(SYNC_INTERP_MIN_MS, duration));
+}
+
 /** 手部独立通道的流式下发间隔：20Hz（手驱动串口带宽有限，无需 50Hz）。 */
 export const HAND_STREAM_INTERVAL_MS = 50;
 
@@ -90,6 +110,23 @@ export function missingSyncJointStates(states, names) {
         if (!Number.isFinite(position)) missing.push(name);
     }
     return missing;
+}
+
+/**
+ * 两次目标位姿之间的 smoothstep 插值（首尾速度为 0）。
+ * from 缺失或非法的关节直接取 to，避免首次同步阶跃。
+ */
+export function interpolatePose(from, to, alpha) {
+    const t = Math.min(1, Math.max(0, Number.isFinite(alpha) ? alpha : 0));
+    const eased = t * t * (3 - 2 * t);
+    const out = {};
+    for (const [key, target] of Object.entries(to || {})) {
+        const start = from?.[key];
+        out[key] = Number.isFinite(start)
+            ? start + (target - start) * eased
+            : target;
+    }
+    return out;
 }
 
 /** 判断两次目标位姿是否存在超过 eps 的变化。 */

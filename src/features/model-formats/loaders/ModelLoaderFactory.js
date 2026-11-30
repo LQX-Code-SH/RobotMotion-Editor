@@ -147,7 +147,10 @@ export class ModelLoaderFactory {
      * 从 URL 加载 URDF：下载文本后用 base URL 解析相对网格路径。
      */
     static async loadURDFFromUrl(url) {
-        const response = await fetch(url);
+        const response = await fetch(url, {
+            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache' }
+        });
         if (!response.ok) {
             throw new Error(`下载模型失败: HTTP ${response.status} ${url}`);
         }

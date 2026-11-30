@@ -379,12 +379,12 @@
     "deploy": {
       "id": "walker_s2",
       "label": "Walker S2",
-      "supported": false,
-      "reason": "当前 Release 仅提供 tienkung_dex 安装包，walker_s2 尚未打包",
-      "hand": "none",
+      "supported": true,
+      "hand": "auto",
       "defaults": {
         "ROS_SETUP": "/opt/ros/humble/setup.bash",
-        "BRIDGE_HAND": "none",
+        "BRIDGE_HAND": "auto",
+        "BRIDGE_RATE": 300,
         "BRIDGE_SPD": 0.5,
         "BRIDGE_CUR": 5.0,
         "BRIDGE_MAX_SPEED": 3.0,
@@ -403,14 +403,14 @@
       ],
       "trajectory": true,
       "hands": true,
-      "cameras": 0,
+      "cameras": 5,
       "estop": true,
       "legLocked": true,
       "releaseAfterS": 5
     }
   },
   "assets": {
-    "urdf": "model/urdf/s2_v1_simple_hand_v4.urdf",
+    "urdf": "model/urdf/s2_v1_simple_gripper.urdf",
     "meshes": "model/meshes/",
     "variants": [
       {
@@ -421,7 +421,8 @@
       {
         "path": "model/urdf/s2_v1_simple_gripper.urdf",
         "endEffector": "gripper",
-        "endEffectorTypes": ["pgc-gripper"]
+        "endEffectorTypes": ["pgc-gripper"],
+        "default": true
       },
       {
         "path": "model/urdf/s2_v1_simple_hand_v3.urdf",
@@ -431,8 +432,8 @@
       {
         "path": "model/urdf/s2_v1_simple_hand_v4.urdf",
         "endEffector": "hand_v4",
-        "endEffectorTypes": ["walker-6-mcp"],
-        "default": true
+        "endEffectorTypes": ["walker-7-mcp"],
+        "default": false
       },
       {
         "path": "model/urdf/s2_v1_simple_noactuator.urdf",
@@ -442,9 +443,15 @@
     ],
     "endEffectors": {
       "walker-6-mcp": {
-        "label": "S2 V4/V3 6 通道手",
+        "label": "S2 V3 6 通道手",
         "channels": 6,
-        "unit": "norm-0to1",
+        "unit": "rad-0toLimit",
+        "urdf": "model/urdf/s2_v1_simple_hand_v3.urdf"
+      },
+      "walker-7-mcp": {
+        "label": "S2 V4 7 通道手",
+        "channels": 7,
+        "unit": "rad-0toLimit",
         "urdf": "model/urdf/s2_v1_simple_hand_v4.urdf"
       },
       "pgc-gripper": {

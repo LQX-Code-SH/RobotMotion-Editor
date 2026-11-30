@@ -36,6 +36,8 @@ export class RobotCatalogUI {
         this.entries = [];
         this.currentId = null;
         this.loading = false;
+        this._loadPromise = null;
+        this.ready = null;
         this.folderInput = null;
     }
 
@@ -53,18 +55,22 @@ export class RobotCatalogUI {
             if (id) this.select(id);
         });
 
-        try {
-            const indexUrl = new URL('robot/index.json', document.baseURI).href;
-            const response = await fetch(indexUrl);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const index = await response.json();
-            this.entries = index.robots || [];
-            this.render(select);
-        } catch (error) {
-            console.warn('[robot-catalog] 机型索引加载失败:', error);
-            select.innerHTML = '<option value="">机型索引不可用</option>';
-            select.disabled = true;
-        }
+        this.ready = (async () => {
+            try {
+                const indexUrl = new URL('robot/index.json', document.baseURI);
+                indexUrl.searchParams.set('t', String(Date.now()));
+                const response = await fetch(indexUrl.href, { cache: 'no-store' });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const index = await response.json();
+                this.entries = index.robots || [];
+                this.render(select);
+            } catch (error) {
+                console.warn('[robot-catalog] 机型索引加载失败:', error);
+                select.innerHTML = '<option value="">机型索引不可用</option>';
+                select.disabled = true;
+            }
+        })();
+        return this.ready;
     }
 
     render(select) {
@@ -91,9 +97,13 @@ export class RobotCatalogUI {
     }
 
     async select(id) {
-        if (this.loading) return;
+        // 连接握手可能与上一次模型加载重叠；等待前一次完成后再切，
+        // 否则自动对齐会被 loading 守卫直接丢弃并误报“未找到匹配变体”。
+        if (this.loading && this._loadPromise) await this._loadPromise;
+
         const entry = this.entries.find(item => item.id === id);
-        if (!entry) return;
+        if (!entry) return false;
+        if (entry.id === this.currentId) return true;
 
         this.loading = true;
         this.setStatus('加载中…', true);
@@ -101,20 +111,24 @@ export class RobotCatalogUI {
         if (select) select.disabled = true;
 
         try {
-            await this.fileHandler.loadModelFromUrl({
+            this._loadPromise = this.fileHandler.loadModelFromUrl({
                 url: entry.urdf,
                 name: entry.urdf.split('/').pop()
             });
+            await this._loadPromise;
             this.currentId = entry.id;
             this.setStatus(entry.label, false);
             this.onSelect?.(entry);
+            return true;
         } catch (error) {
             console.error('[robot-catalog] 机型加载失败:', error);
             this.currentId = null;
             this.setStatus(`加载失败: ${error.message}`, false, true);
             if (select) select.value = '';
+            return false;
         } finally {
             this.loading = false;
+            this._loadPromise = null;
             if (select) select.disabled = false;
         }
     }
@@ -170,19 +184,22 @@ export class RobotCatalogUI {
     }
 
     /**
-     * 按真机末端协议类型切换预览变体。
+     * 按真机末端协议类型切换预览变体（仅供显式调用）。
+     * 连接握手不会自动调用它：预览机型始终由用户在下拉框中选择，错配只告警。
      *
      * @returns {Promise<boolean>} 是否完成切换（已是目标变体也返回 true）
      */
     async selectByEndEffectorType(type, { model = null } = {}) {
+        // 连接可能早于 index.json 拉取完成，先等目录就绪再匹配。
+        if (this.ready) await this.ready;
         const preferred = model || this.currentModel();
         const entry = pickEndEffectorEntry(this.entries, type, preferred);
         if (!entry) return false;
         if (entry.id === this.currentId) return true;
         const select = document.getElementById('robot-catalog-select');
         if (select) select.value = entry.id;
-        await this.select(entry.id);
-        return this.currentId === entry.id;
+        const switched = await this.select(entry.id);
+        return switched && this.currentId === entry.id;
     }
 
     setStatus(text, loading = false, isError = false) {

@@ -7,7 +7,7 @@
 #   VERSION=1.6.0 scripts/build-deb.sh      # 指定版本号
 #   ROBOT_USER=nvidia scripts/build-deb.sh  # 指定桥接服务运行用户
 #
-# 安装（nginx / python3 / python3-websockets 由 apt 自动装好）：
+# 安装（nginx / python3 / python3-pip 由 apt 自动装好；websockets>=11 由 postinst 用 pip 装）：
 #   sudo apt install ./Release/robot-editor_<version>_<arch>.deb
 #
 # 安装位置：
@@ -59,6 +59,11 @@ install -m 644 "$ROOT/packaging/robot-editor.conf" "$STAGE/etc/robot-editor/brid
 # 纯覆盖模板：供 robot-editor config reset 使用，非 conffile
 install -m 644 "$ROOT/packaging/robot-editor.conf" "$STAGE/usr/share/robot-editor/bridge.conf.template"
 install -m 755 "$ROOT/packaging/robot-editor" "$STAGE/usr/bin/robot-editor"
+# 无 systemd 的容器（Walker S2/C1）用此脚本直接拉起 bridge + nginx
+install -m 755 "$ROOT/scripts/container-start-walker-s2.sh" \
+    "$STAGE/usr/share/robot-editor/container-start.sh"
+install -m 755 "$ROOT/scripts/recover-walker-s2-container.sh" \
+    "$STAGE/usr/share/robot-editor/recover-container.sh"
 install -m 644 "$ROOT/packaging/USAGE.md" "$STAGE/usr/share/doc/robot-editor/USAGE.md"
 sed "s|@RUN_USER@|${RUN_USER}|g" "$ROOT/packaging/deb/robot-editor-camera.sudoers" \
     > "$STAGE/etc/sudoers.d/robot-editor-camera"

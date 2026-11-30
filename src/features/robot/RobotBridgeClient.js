@@ -251,6 +251,20 @@ export class RobotBridgeClient {
 
     stop() { return this.request('stop'); }
     emergencyStop() { return this.request('estop'); }
+
+    /**
+     * 开发者模式切换（仅 Walker S2/C1）。
+     * @param {'full'|'upper'} mode full=全身（内置运控全退出），upper=半身（保持下肢站立）
+     * @param {boolean} enabled
+     * @param {string} confirm 桥接端约定的确认短语
+     * 桥接还会校验空闲态与全身/半身互锁，避免误触导致运控退出。
+     */
+    setDeveloperMode(mode, enabled, confirm) {
+        return this.request('set_developer_mode', {
+            mode, enabled: !!enabled, confirm
+        }, 15000);
+    }
+
     getStatus() { this._send({ type: 'get_status' }); }
 
     // ---------- 相机（TienKung Dex 扩展） ----------
