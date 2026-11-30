@@ -23,6 +23,8 @@ JPEG_QUALITY = 70
 
 # 候选话题（按优先级）。不同 S2 型号/主版本话题名与消息类型可能不同，
 # subscribe 时用 ROS 图发现实际话题与类型，未发现则回退第一个候选。
+# 当前 ubt-11-3 未部署 RealSense D405 腕部相机，wrist_* 实际回退到头部鱼眼；
+# 前端标签按实际画面显示为“左/右鱼眼”。
 CAMERAS = {
     'head': [
         ('/sensor/camera/stereo/color/raw', 'Image2m', 'color'),

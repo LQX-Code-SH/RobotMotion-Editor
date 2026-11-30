@@ -262,7 +262,23 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         cameras = self.backend.S2Camera(FakeNode(), lambda *_a, **_k: None)
         described = {c['id'] for c in cameras.describe()}
         self.assertEqual(described, {'head', 'stereo_left', 'stereo_right',
-                                     'wrist_left', 'wrist_right'})
+                                     'wrist_left', 'wrist_right',
+                                     'stereo_depth', 'waist_depth', 'body_back_depth'})
+
+    def test_ankle_joints_map_to_sdk_driver_names(self):
+        """真机 SDK 踝关节用 inside/outside driver 名，URDF 用 pitch/roll。"""
+        jm = importlib.import_module('models.walker_s2.joint_map')
+        mapping = {
+            'L_ankle_pitch_joint': 'L_ankle_driver_outside_joint',
+            'L_ankle_roll_joint': 'L_ankle_driver_inside_joint',
+            'R_ankle_pitch_joint': 'R_ankle_driver_outside_joint',
+            'R_ankle_roll_joint': 'R_ankle_driver_inside_joint',
+        }
+        for urdf_name, sdk_name in mapping.items():
+            entry = jm.BY_URDF.get(urdf_name)
+            self.assertIsNotNone(entry, f'{urdf_name} 应在 BY_URDF 中')
+            self.assertEqual(entry['sdk_name'], sdk_name)
+            self.assertEqual(jm.BY_NAME[sdk_name]['urdf'], urdf_name)
 
     def test_waist_pitch_is_controllable(self):
         """真机 ROS 微动已验证 waist_pitch_joint 可控，必须在可控腰关节表内。"""
@@ -279,7 +295,7 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         self.assertAlmostEqual(entry['upper'], 0.6109)
 
     def test_controllable_groups_follow_developer_mode(self):
-        """full 开放全身(含 leg)、upper 仅上肢、normal 全关。"""
+        """full 默认仅上肢(腿需显式开启)、upper 仅上肢、normal 全关。"""
         # dex_bridge 顶层按 --model 选择机型模块；用 walker-s2 加载以拿到真实函数。
         old_argv = sys.argv
         try:
@@ -289,10 +305,14 @@ class WalkerS2AdaptationTest(unittest.TestCase):
             sys.argv = old_argv
         self.assertEqual(dex.controllable_groups_for_mode('normal'), ())
         self.assertEqual(dex.controllable_groups_for_mode('upper'), ('arm', 'head', 'waist'))
+        # full 默认仍不开放腿；仅显式开启才包含 leg
         full = dex.controllable_groups_for_mode('full')
-        self.assertIn('leg', full)
+        self.assertNotIn('leg', full)
         self.assertNotIn('other', full)
         self.assertIn('arm', full)
+        full_with_leg = dex.controllable_groups_for_mode('full', leg_enabled=True)
+        self.assertIn('leg', full_with_leg)
+        self.assertNotIn('other', full_with_leg)
 
     def test_walker_robot_instance_groups_gate_targets(self):
         """WalkerRobot 按实例可控组过滤关节目标，切换组后清理残留。"""

@@ -21,9 +21,9 @@ const CAMERA_LABELS = {
     waist_depth: '腰部深度',
     back: '背部相机',
     back_depth: '背部深度',
-    wrist_left: '左腕相机',
-    wrist_right: '右腕相机',
-    stereo_depth: '双目深度',
+    wrist_left: '左鱼眼',
+    wrist_right: '右鱼眼',
+    stereo_depth: '头部深度',
     body_back_depth: '背部深度',
 };
 

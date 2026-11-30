@@ -265,6 +265,11 @@ export class RobotBridgeClient {
         }, 15000);
     }
 
+    /** 下肢控制开关（仅 full 模式有效，默认关闭）。 */
+    setLegControl(enabled) {
+        return this.request('set_leg_control', { enabled: !!enabled }, 8000);
+    }
+
     getStatus() { this._send({ type: 'get_status' }); }
 
     // ---------- 相机（TienKung Dex 扩展） ----------

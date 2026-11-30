@@ -199,6 +199,20 @@ export class RobotConnectionUI {
         bindDevSwitch('robot-dev-mode-full-switch', 'full');
         bindDevSwitch('robot-dev-mode-upper-switch', 'upper');
 
+        // 下肢控制开关：默认关闭，仅在 full 模式可见；开启后才放行腿关节下发。
+        $('robot-leg-control-switch')?.addEventListener('change', async (event) => {
+            const input = event.target;
+            const requested = input.checked;
+            if (requested && !window.confirm(
+                '开启下肢控制后，同步控制将把腿部关节一并下发到真机。\n'
+                + '请确认机器人周围无人且已做好安全防护。继续？')) {
+                input.checked = false;
+                return;
+            }
+            const ok = await this.setLegControl(requested);
+            if (!ok) input.checked = !requested;
+        });
+
         $('robot-motion-speed')?.addEventListener('change', (e) => {
             const value = clampSpeedDeg(e.target.value);
             e.target.value = String(value);
@@ -824,7 +838,7 @@ export class RobotConnectionUI {
         // 只提示末端错配；预览变体始终由用户在左上角机型下拉中决定。
         this.validateEndEffector();
         this.cameraUI?.setConnected(true, welcome.cameras);
-        this._updateDevModeUI(welcome.developerMode);
+        this._updateDevModeUI({ ...(welcome.developerMode || {}), legControl: welcome.legControl });
         this._updateHomeInfo();
         // Walker S2/C1：普通模式下 SDK 关节遥测与指令通道均不可用，
         // 此时自动使能只会留下"已使能但无遥测"的假状态，还会阻止切换开发者模式。
@@ -994,6 +1008,39 @@ export class RobotConnectionUI {
         setSwitch('robot-dev-mode-full-switch', 'full', fullAvail);
         setSwitch('robot-dev-mode-upper-switch', 'upper', upperAvail);
 
+        // 下肢控制：仅在 full 模式下显示；默认关闭，需显式开启才放行腿关节。
+        const legRow = document.getElementById('robot-leg-control-row');
+        const legSwitch = document.getElementById('robot-leg-control-switch');
+        if (legRow) legRow.hidden = current !== 'full';
+        if (legSwitch) {
+            legSwitch.checked = info.legControl === true;
+            legSwitch.disabled = this._devModePending || current !== 'full';
+            legSwitch.title = current === 'full'
+                ? '开启后全身同步控制将包含腿部关节，请确认现场安全'
+                : '仅全身开发者模式下可用';
+        }
+    }
+
+    /** 下肢控制开关：仅在 full 模式有效，默认关闭。 */
+    async setLegControl(enabled) {
+        if (!this.client?.connected) {
+            this.appendLog('warning', '未连接机器人，无法切换下肢控制。');
+            return false;
+        }
+        try {
+            const ack = await this.client.setLegControl(enabled);
+            if (ack?.accepted) {
+                this.appendLog('system', enabled
+                    ? '已开启下肢控制：同步控制将包含腿部关节，请注意安全。'
+                    : '已关闭下肢控制：腿部关节不再下发。');
+                return true;
+            }
+            this.appendLog('warning',
+                `下肢控制切换失败：${ack?.message || ack?.reason || '未知原因'}`);
+        } catch (err) {
+            this.appendLog('warning', `下肢控制切换失败：${err?.message || err}`);
+        }
+        return false;
     }
 
     /** 开发者模式切换：双重确认 + 前置条件提示 + 桥接侧空闲态/互锁校验。 */
@@ -1938,7 +1985,7 @@ export class RobotConnectionUI {
         this.client.onStatus = (status) => {
             this._lastStatusAt = Date.now();
             this.updateConnectionInfo();
-            this._updateDevModeUI(status.developerMode);
+            this._updateDevModeUI({ ...(status.developerMode || {}), legControl: status.legControl });
             this._applyControllableGroups(status);
             if (status.jointStates) {
                 this.lastJointStates = status.jointStates;

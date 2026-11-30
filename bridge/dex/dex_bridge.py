@@ -76,18 +76,19 @@ def developer_mode_display(info):
     return 'full' if info.get('enabled') is True else 'normal'
 
 
-def controllable_groups_for_mode(mode):
+def controllable_groups_for_mode(mode, leg_enabled=False):
     """开发者模式决定对外开放的关节组。
 
     normal：全部不开放；upper/未知：仅模块声明的上肢组（arm/head/waist）；
-    full：全身所有组（含 leg，真机微动已验证腿关节可控）。
+    full：默认仍只上肢，只有显式 leg_enabled=True 才额外放开 leg。
+    下肢控制默认关闭，避免误操作；'other' 是夹爪等被动关节，走独立通道不下发。
     """
     if mode == 'normal':
         return ()
-    if mode == 'full':
-        # 'other' 是夹爪等被动关节（走 hand/grip 通道），不通过 joint_targets 下发
-        return tuple(g for g in ALL_GROUPS if g != 'other')
-    return tuple(CONTROLLABLE_GROUPS)
+    groups = list(CONTROLLABLE_GROUPS)
+    if mode == 'full' and leg_enabled:
+        groups.extend(g for g in ALL_GROUPS if g not in groups and g != 'other')
+    return tuple(groups)
 
 
 PROTOCOL_VERSION = 1
@@ -594,6 +595,8 @@ class DexBridge:
         self._camera_dropped = {}   # ws -> 因背压丢弃的帧数（诊断用）
         self._service_actions = {}  # camera -> 上次启动/重启的时间戳（节流）
         self._dev_mode = None       # Walker 系列开发者模式控制器
+        # 下肢控制默认关闭：即使处于 full 开发者模式，也需前端显式开启才放开 leg。
+        self._leg_control = False
 
         self.log = print
         self.robot = None
@@ -785,7 +788,7 @@ class DexBridge:
         dev_info = (self._dev_mode.describe()
                     if getattr(self, '_dev_mode', None) else {})
         dev_mode = developer_mode_display(dev_info)
-        groups = controllable_groups_for_mode(dev_mode)
+        groups = controllable_groups_for_mode(dev_mode, self._leg_control)
 
         # 手部关节不参与关节目标协议，但需出现在 joints 列表里，
         # 以免网页端把模型中的手指关节误判为"真机上不存在"。
@@ -824,6 +827,7 @@ class DexBridge:
             'joints': joints,
             'controllableGroups': list(groups),
             'legLocked': 'leg' not in groups,
+            'legControl': bool(self._leg_control),
             'releaseAfterS': self.args.release_after_s,
             'hands': hands,
             'cameras': cameras,
@@ -835,7 +839,7 @@ class DexBridge:
         """按当前开发者模式刷新桥接侧可控组；每次状态广播都会调用，
         这样即使 ROS 侧模式被外部改变（不经本桥接）也能跟随。"""
         dev_info = self._dev_mode.describe() if getattr(self, '_dev_mode', None) else {}
-        groups = controllable_groups_for_mode(developer_mode_display(dev_info))
+        groups = controllable_groups_for_mode(developer_mode_display(dev_info), self._leg_control)
         if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
             self.robot.set_controllable_groups(groups)
         return groups
@@ -858,6 +862,7 @@ class DexBridge:
                               if getattr(self, '_dev_mode', None) else {'supported': False}),
             'controllableGroups': list(groups),
             'legLocked': 'leg' not in groups,
+            'legControl': bool(self._leg_control),
             'jointStates': states,
             'trajectory': self.robot.trajectory_progress() if self.robot else None,
             't': int(time.time() * 1000),
@@ -1053,10 +1058,13 @@ class DexBridge:
                              'enabled': target if ok else None,
                              'reason': reason})
         if ok:
-            # 模式已切换：同步更新桥接侧可控关节组（full 开放全身含腿，
-            # upper 仅上肢，normal 全部关闭），并清理不再可控的残留目标。
+            # 模式已切换：退出 full 时自动关闭下肢控制（安全默认），
+            # 再同步可控组并清理不再可控的残留目标。
             mode_now = developer_mode_display(self._dev_mode.describe())
-            groups = controllable_groups_for_mode(mode_now)
+            if mode_now != 'full' and self._leg_control:
+                self._leg_control = False
+                self.log('[leg-control] 已退出全身模式，自动关闭下肢控制')
+            groups = controllable_groups_for_mode(mode_now, self._leg_control)
             if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
                 self.robot.set_controllable_groups(groups)
             self.log(f'[dev-mode] 可控关节组 = {list(groups)}')
@@ -1133,6 +1141,34 @@ class DexBridge:
 
         if kind == 'set_developer_mode':
             await self._handle_developer_mode(msg, send_ack, broadcast_ack, ws)
+            return
+
+        if kind == 'set_leg_control':
+            # 下肢控制默认关闭；仅在 full 模式下允许显式开启。
+            enabled = bool(msg.get('enabled'))
+            dev_info = self._dev_mode.describe() if getattr(self, '_dev_mode', None) else {}
+            mode = developer_mode_display(dev_info)
+            if enabled and mode != 'full':
+                await send_ack({'type': 'error', 'code': 'full_required',
+                                'message': '仅在全身开发者模式下允许开启下肢控制'})
+                return
+            if self.robot is not None and self.robot.estop:
+                await send_ack({'type': 'error', 'code': 'estop_active',
+                                'message': '急停激活中，禁止切换下肢控制'})
+                return
+            if self.robot is not None and self.robot.enabled:
+                await send_ack({'type': 'error', 'code': 'busy',
+                                'message': '请先失能后再切换下肢控制'})
+                return
+            self._leg_control = enabled
+            groups = controllable_groups_for_mode(mode, self._leg_control)
+            if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
+                self.robot.set_controllable_groups(groups)
+            self.log(f'[leg-control] {"开启" if enabled else "关闭"}下肢控制：'
+                     f'可控组 {list(groups)}')
+            await broadcast_ack({'type': 'ack', 'for': 'set_leg_control',
+                                 'accepted': True, 'enabled': enabled})
+            await self.broadcast(self.status_payload())
             return
 
         if kind == 'hand_targets':
