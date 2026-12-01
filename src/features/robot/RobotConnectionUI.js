@@ -4,6 +4,7 @@ import {
     filterSyncPose,
     hasPoseChanged,
     interpolatePose,
+    legJointNames,
     missingSyncJointStates,
     syncInterpolationDuration,
     syncJointNames,
@@ -1021,6 +1022,51 @@ export class RobotConnectionUI {
         }
     }
 
+    /**
+     * 开启下肢控制前的安全对齐：等桥接广播的可控组与腿关节遥测就绪，
+     * 再把真机姿态读进视口。否则腿关节 currentValue 会停在 0 兜底值，
+     * 下一次单关节操作触发生成全量 pose 时，会把整组腿关节当成 0 下发。
+     * 同步控制已开启时先暂停下发，消除对齐完成前的全量 0 目标窗口。
+     */
+    async _alignLegPoseForSync({ timeoutMs = 3000 } = {}) {
+        const resumeSync = this.syncControlEnabled;
+        if (resumeSync) {
+            this._syncSuspended = true;
+            if (this._syncTimer) {
+                clearTimeout(this._syncTimer);
+                this._syncTimer = null;
+            }
+        }
+        try {
+            const allLeg = legJointNames(this.device);
+            const deadline = Date.now() + timeoutMs;
+            let names = [];
+            let missing = [];
+            while (Date.now() < deadline) {
+                const controllable = new Set(
+                    (this.device?.joints || [])
+                        .filter(j => j?.controllable === true)
+                        .map(j => j.name)
+                );
+                names = allLeg.filter(name => controllable.has(name));
+                if (names.length) {
+                    missing = missingSyncJointStates(this.lastJointStates, names);
+                    if (!missing.length) break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            if (!names.length || missing.length) {
+                return { ok: false, missing };
+            }
+            this.syncPoseFromRobot({ auto: true });
+            // 丢弃旧目标：下一帧以刚对齐的真机值为基准，不再插值到过期的 0 目标。
+            this._lastSentPose = null;
+            return { ok: true, count: names.length };
+        } finally {
+            if (resumeSync) this._syncSuspended = false;
+        }
+    }
+
     /** 下肢控制开关：仅在 full 模式有效，默认关闭。 */
     async setLegControl(enabled) {
         if (!this.client?.connected) {
@@ -1030,9 +1076,24 @@ export class RobotConnectionUI {
         try {
             const ack = await this.client.setLegControl(enabled);
             if (ack?.accepted) {
-                this.appendLog('system', enabled
-                    ? '已开启下肢控制：同步控制将包含腿部关节，请注意安全。'
-                    : '已关闭下肢控制：腿部关节不再下发。');
+                if (enabled) {
+                    const aligned = await this._alignLegPoseForSync();
+                    if (!aligned.ok) {
+                        const detail = aligned.missing.length
+                            ? `（缺 ${aligned.missing.length} 个关节：${aligned.missing.slice(0, 4).join(', ')}）`
+                            : '';
+                        this.appendLog('error',
+                            `下肢遥测尚未就绪${detail}，已回滚下肢控制；请等真机姿态读取成功后重试。`);
+                        try {
+                            await this.client.setLegControl(false);
+                        } catch (_) { /* 回滚失败由广播状态兜底 */ }
+                        return false;
+                    }
+                    this.appendLog('system',
+                        `已开启下肢控制：已将 ${aligned.count} 个腿部关节的真机姿态对齐到视口，再放行下发，请注意安全。`);
+                } else {
+                    this.appendLog('system', '已关闭下肢控制：腿部关节不再下发。');
+                }
                 return true;
             }
             this.appendLog('warning',

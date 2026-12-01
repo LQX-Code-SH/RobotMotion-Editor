@@ -63,6 +63,19 @@ export function syncJointNames(device) {
     return names;
 }
 
+/** 设备档案里的腿部关节名（下肢控制开启前做姿态对齐把关用）。 */
+export function legJointNames(device) {
+    const joints = Array.isArray(device?.joints) ? device.joints : [];
+    const names = [];
+    const seen = new Set();
+    for (const joint of joints) {
+        if (joint?.group !== 'leg' || !joint.name || seen.has(joint.name)) continue;
+        seen.add(joint.name);
+        names.push(joint.name);
+    }
+    return names;
+}
+
 /**
  * 从整机位姿中筛出可下发的关节。
  *

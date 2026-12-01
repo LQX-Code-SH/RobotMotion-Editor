@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     filterSyncPose,
     hasPoseChanged,
+    legJointNames,
     missingSyncJointStates,
     interpolatePose,
     syncInterpolationDuration,
@@ -109,4 +110,30 @@ test('syncInterpolationDuration adapts to step size within 60-120ms', () => {
     assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.01 }), 66);
     assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.05 }), 90);
     assert.equal(syncInterpolationDuration({ a: 0 }, { a: 0.3 }), 120);
+});
+
+test('legJointNames lists only leg joints regardless of controllable flag', () => {
+    assert.deepEqual(legJointNames(device), ['hip_pitch_l_joint']);
+    assert.deepEqual(legJointNames({
+        joints: [
+            { name: 'hip_pitch_l_joint', group: 'leg', controllable: false },
+            { name: 'hip_pitch_l_joint', group: 'leg' },
+            { name: 'waist_yaw_joint', group: 'waist' },
+            { name: 'L_index_joint', group: 'hand' }
+        ]
+    }), ['hip_pitch_l_joint']);
+    assert.deepEqual(legJointNames(null), []);
+});
+
+test('leg joints need telemetry before alignment is allowed', () => {
+    const legNames = legJointNames(device);
+    assert.deepEqual(
+        missingSyncJointStates({ hip_pitch_l_joint: { position: 0.12 } }, legNames),
+        []
+    );
+    assert.deepEqual(
+        missingSyncJointStates({ hip_pitch_l_joint: { position: null } }, legNames),
+        legNames,
+        '0 兜底之外，缺失/非法读数同样必须阻止对齐'
+    );
 });
