@@ -265,20 +265,26 @@ class WalkerS2AdaptationTest(unittest.TestCase):
                                      'wrist_left', 'wrist_right',
                                      'stereo_depth', 'waist_depth', 'body_back_depth'})
 
-    def test_ankle_joints_map_to_sdk_driver_names(self):
-        """真机 SDK 踝关节用 inside/outside driver 名，URDF 用 pitch/roll。"""
+    def test_ankle_joints_linkage_conversion(self):
+        """踝关节并联 driver 与串联 URDF pitch/roll 双向换算。"""
         jm = importlib.import_module('models.walker_s2.joint_map')
-        mapping = {
-            'L_ankle_pitch_joint': 'L_ankle_driver_outside_joint',
-            'L_ankle_roll_joint': 'L_ankle_driver_inside_joint',
-            'R_ankle_pitch_joint': 'R_ankle_driver_outside_joint',
-            'R_ankle_roll_joint': 'R_ankle_driver_inside_joint',
-        }
-        for urdf_name, sdk_name in mapping.items():
-            entry = jm.BY_URDF.get(urdf_name)
-            self.assertIsNotNone(entry, f'{urdf_name} 应在 BY_URDF 中')
-            self.assertEqual(entry['sdk_name'], sdk_name)
-            self.assertEqual(jm.BY_NAME[sdk_name]['urdf'], urdf_name)
+        for side in ('L', 'R'):
+            pair = jm.ANKLE_LINKAGE[side]
+            # 回读：pitch=(in+out)/2, roll=(in-out)/2
+            pitch, roll = jm.ankle_from_drivers(0.3, -0.2)
+            self.assertAlmostEqual(pitch, 0.05)
+            self.assertAlmostEqual(roll, 0.25)
+            # 下发逆换算应还原
+            inside, outside = jm.ankle_to_drivers(pitch, roll)
+            self.assertAlmostEqual(inside, 0.3)
+            self.assertAlmostEqual(outside, -0.2)
+            # driver 限位钳制
+            inside, outside = jm.ankle_to_drivers(2.0, -2.0)
+            self.assertLessEqual(inside, 0.6632)
+            self.assertGreaterEqual(outside, -0.6632)
+            self.assertEqual(jm.ankle_side_for_urdf(pair['pitch']), side)
+            self.assertEqual(jm.ankle_driver_role(pair['inside']), (side, 'inside'))
+        self.assertIsNone(jm.ankle_side_for_urdf('L_hip_pitch_joint'))
 
     def test_waist_pitch_is_controllable(self):
         """真机 ROS 微动已验证 waist_pitch_joint 可控，必须在可控腰关节表内。"""

@@ -108,9 +108,31 @@ class WalkerRobot:
         def _at(seq, idx):
             return float(seq[idx]) if idx < len(seq) else 0.0
 
+        # 踝关节并联换算：SDK 报 inside/outside driver，URDF 用 pitch/roll。
+        # 先算出 (side, pitch, roll)，再按 URDF 名回填 readings。
+        ankle_urdf = {}
+        ankle_from = getattr(self.jm, 'ankle_from_drivers', None)
+        if ankle_from is not None:
+            for side, pair in self.jm.ANKLE_LINKAGE.items():
+                i_idx = name_to_idx.get(pair['inside'])
+                o_idx = name_to_idx.get(pair['outside'])
+                if i_idx is None or o_idx is None:
+                    continue
+                pitch, roll = ankle_from(_at(positions, i_idx), _at(positions, o_idx))
+                ankle_urdf[pair['pitch']] = pitch
+                ankle_urdf[pair['roll']] = roll
+
         readings = {}
         missing = []
         for urdf_name in self.jm.BY_URDF:
+            if urdf_name in ankle_urdf:
+                # 踝关节用并联换算后的 pitch/roll；driver 原始角不作为位置上报。
+                readings[urdf_name] = {
+                    'position': ankle_urdf[urdf_name],
+                    'velocity': 0.0,
+                    'effort': 0.0,
+                }
+                continue
             idx = name_to_idx.get(urdf_name)
             if idx is None:
                 # 容忍 SDK 名与 URDF 名不同（如 C1 elbow_pitch/elbow_roll）
@@ -147,16 +169,36 @@ class WalkerRobot:
         except Exception:
             pass
         msg.header.frame_id = ''
+        # 踝关节需成对换算：pitch/roll → inside/outside driver。
+        # 先收集本帧的踝关节目标，普通关节直接生成命令。
+        ankle_targets = {}
+        ankle_to = getattr(self.jm, 'ankle_to_drivers', None)
         for name, value in targets.items():
             entry = self.jm.BY_URDF.get(name)
             if not entry or entry['group'] not in self.controllable_groups:
                 continue
+            side = self.jm.ankle_side_for_urdf(name) if ankle_to is not None else None
+            if side is not None:
+                ankle_targets.setdefault(side, {})[name] = float(value)
+                continue
             cmd = JointCmd()
-            # C1 部分关节 SDK 名与 URDF 名不同（elbow_pitch/elbow_roll），按 SDK 名寻址
             cmd.name = entry.get('sdk_name') or name
             cmd.control_mode = MODE_POSITION
             cmd.position = self.jm.clamp(name, float(value))
             msg.joint_cmd.append(cmd)
+        for side, pair in getattr(self.jm, 'ANKLE_LINKAGE', {}).items():
+            vals = ankle_targets.get(side)
+            if not vals or pair['pitch'] not in vals or pair['roll'] not in vals:
+                continue
+            pitch = self.jm.clamp(pair['pitch'], vals[pair['pitch']])
+            roll = self.jm.clamp(pair['roll'], vals[pair['roll']])
+            inside, outside = ankle_to(pitch, roll)
+            for sdk_name, value in ((pair['inside'], inside), (pair['outside'], outside)):
+                cmd = JointCmd()
+                cmd.name = sdk_name
+                cmd.control_mode = MODE_POSITION
+                cmd.position = value
+                msg.joint_cmd.append(cmd)
         self._pub.publish(msg)
 
     # ---------- 自动失能与轨迹 ----------

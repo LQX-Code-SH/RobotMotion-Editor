@@ -60,6 +60,64 @@ LEG_JOINTS = [  # 运控独占，仅回读
 
 CONTROLLABLE_GROUPS = ('arm', 'head', 'waist')
 
+# 踝关节是并联机构：SDK 用两个独立 driver 电机，URDF 用串联 pitch/roll。
+# 基础换算（demo3 joint_state_bridge.py，暂定值，未经脚底/IMU 标定）：
+#   pitch = (inside + outside) / 2
+#   roll  = (inside - outside) / 2
+# 逆换算（下发）：
+#   inside  = pitch + roll
+#   outside = pitch - roll
+ANKLE_LINKAGE = {
+    'L': {
+        'inside': 'L_ankle_driver_inside_joint',
+        'outside': 'L_ankle_driver_outside_joint',
+        'pitch': 'L_ankle_pitch_joint',
+        'roll': 'L_ankle_roll_joint',
+    },
+    'R': {
+        'inside': 'R_ankle_driver_inside_joint',
+        'outside': 'R_ankle_driver_outside_joint',
+        'pitch': 'R_ankle_pitch_joint',
+        'roll': 'R_ankle_roll_joint',
+    },
+}
+# driver 电机限位（motion 板 transmissions.yaml），换算后需钳制在此范围内。
+ANKLE_DRIVER_LIMITS = {
+    'inside': (-1.1868, 0.6632),
+    'outside': (-0.6632, 1.1868),
+}
+_ANKLE_URDF_TO_SIDE = {}
+for _side, _pair in ANKLE_LINKAGE.items():
+    _ANKLE_URDF_TO_SIDE[_pair['pitch']] = _side
+    _ANKLE_URDF_TO_SIDE[_pair['roll']] = _side
+_ANKLE_DRIVER_INDEX = {}
+for _side, _pair in ANKLE_LINKAGE.items():
+    _ANKLE_DRIVER_INDEX[_pair['inside']] = (_side, 'inside')
+    _ANKLE_DRIVER_INDEX[_pair['outside']] = (_side, 'outside')
+
+
+def ankle_side_for_urdf(name):
+    """URDF 踝关节名 → 'L'/'R'，非踝关节返回 None。"""
+    return _ANKLE_URDF_TO_SIDE.get(name)
+
+
+def ankle_driver_role(sdk_name):
+    """SDK driver 名 → (side, role)，非 driver 返回 None。"""
+    return _ANKLE_DRIVER_INDEX.get(sdk_name)
+
+
+def ankle_from_drivers(inside, outside):
+    """(inside, outside) 电机角 → (pitch, roll) URDF 角。"""
+    return (inside + outside) / 2.0, (inside - outside) / 2.0
+
+
+def ankle_to_drivers(pitch, roll):
+    """(pitch, roll) URDF 角 → (inside, outside) 电机角（含限位钳制）。"""
+    inside, outside = pitch + roll, pitch - roll
+    ilo, ihi = ANKLE_DRIVER_LIMITS['inside']
+    olo, ohi = ANKLE_DRIVER_LIMITS['outside']
+    return max(ilo, min(ihi, inside)), max(olo, min(ohi, outside))
+
 
 def _to_joint_table(rows, sdk_id_start=1):
     """把 (urdf, sdk_name, lower, upper) 转成协议层期望的五元组格式。
