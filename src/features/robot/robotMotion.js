@@ -115,38 +115,39 @@ export const HOME_JOINT_VALUES = Object.freeze({
  * 未重置过零点时用它取代通用（Dex）采集值；面板「重置零点」仍以 localStorage 为准。
  */
 export const HOME_JOINT_VALUES_BY_MODEL = Object.freeze({
-    // Walker S2 2026-12-01 在全身开发者模式下实采的 30 关节；踝关节为换算后的
-    // URDF pitch/roll 口径（含真机方向符号，见 joint_map.py 的 ANKLE_LINKAGE）。
+    // Walker S2 2026-12-01 踝关节映射/方向标定完成后在全身开发者模式下实采的
+    // 30 关节，作为内置默认零点。踝关节为换算后的 URDF pitch/roll 口径
+    // （含真机方向符号，见 joint_map.py 的 ANKLE_LINKAGE）。
     // 随首次安装下发；面板「重置零点」的机器人本体记录优先于这里。
     'walker-s2': Object.freeze({
-        L_ankle_pitch_joint: 0.29735259,
-        L_ankle_roll_joint: -0.00062318,
-        L_elbow_roll_joint: -0.00172573,
-        L_elbow_yaw_joint: -0.00009587,
-        L_hip_pitch_joint: 0.25751702,
-        L_hip_roll_joint: -0.00009587,
+        L_ankle_pitch_joint: 0.29811958,
+        L_ankle_roll_joint: -0.00023968,
+        L_elbow_roll_joint: -0.00153398,
+        L_elbow_yaw_joint: 0.00000000,
+        L_hip_pitch_joint: 0.25761290,
+        L_hip_roll_joint: 0.00009587,
         L_hip_yaw_joint: -0.00038350,
         L_knee_pitch_joint: -0.55741027,
-        L_shoulder_pitch_joint: -0.00009587,
-        L_shoulder_roll_joint: 0.00124636,
+        L_shoulder_pitch_joint: 0.00000000,
+        L_shoulder_roll_joint: 0.00143811,
         L_shoulder_yaw_joint: -0.00009587,
-        L_wrist_pitch_joint: 0.00009587,
-        L_wrist_roll_joint: 0.00057524,
-        R_ankle_pitch_joint: 0.29811958,
-        R_ankle_roll_joint: -0.00014381,
-        R_elbow_roll_joint: -0.00134223,
-        R_elbow_yaw_joint: 0.00009587,
-        R_hip_pitch_joint: 0.25675003,
-        R_hip_roll_joint: -0.00019175,
-        R_hip_yaw_joint: -0.00086286,
-        R_knee_pitch_joint: -0.55779376,
+        L_wrist_pitch_joint: 0.00000000,
+        L_wrist_roll_joint: 0.00067112,
+        R_ankle_pitch_joint: 0.29720878,
+        R_ankle_roll_joint: -0.00019175,
+        R_elbow_roll_joint: -0.00105461,
+        R_elbow_yaw_joint: 0.00000000,
+        R_hip_pitch_joint: 0.25761290,
+        R_hip_roll_joint: -0.00009587,
+        R_hip_yaw_joint: 0.00067112,
+        R_knee_pitch_joint: -0.55817726,
         R_shoulder_pitch_joint: 0.00019175,
         R_shoulder_roll_joint: 0.00115049,
         R_shoulder_yaw_joint: 0.00009587,
         R_wrist_pitch_joint: 0.00000000,
-        R_wrist_roll_joint: 0.00028762,
-        head_pitch_joint: -0.00469782,
-        head_yaw_joint: -0.00047937,
+        R_wrist_roll_joint: 0.00019175,
+        head_pitch_joint: -0.00498544,
+        head_yaw_joint: 0.00000000,
         waist_pitch_joint: -0.00019175,
         waist_yaw_joint: 0.00009587
     }),
