@@ -515,3 +515,42 @@ bash /usr/share/robot-editor/recover-container.sh /path/to/robot-editor_<ver>_ar
 5. 单关节 0.05 rad 微动核对 `elbow_roll` 映射；V4 手逐指核对 URDF 映射；夹爪开合方向确认。
 6. 开发者模式按钮验证（空闲态拒绝、双重确认、全身切换、互锁）。
 7. 相机逐路订阅确认消息类型与 JPEG 推流帧率 ≥10fps。
+
+### 6.6 S2 真机适配收尾（2026-12-01，2.2.10-s2）
+
+本轮在 `ubt-11-3` + `walker@192.168.11.2`（motion 板）上完成 S2 部分适配并部署 2.2.10-s2。相对 6.1~6.5 的早期记录，新增/修正如下：
+
+**开发者模式与可控组**
+- `normal` 模式不发布 SDK 关节遥测；`full` 模式可控组 `arm/head/waist`；下肢需要显式开关后才加入 `leg`。
+- `upper` 半身模式按固件能力适配；急停激活或 robot enabled 时禁止切换开发者模式/下肢开关。
+
+**下肢安全**
+- 下肢控制默认关闭（`legControl=False`、`legLocked=True`），仅 full 模式下显式开启。
+- 开启下肢控制时执行 B 方案：等待可控组广播与腿关节遥测就绪，再 `syncPoseFromRobot({auto:true})` 把真机姿态对齐到视口，避免全量 `getPose()` 中未对齐关节为 0 导致整组腿关节下发 0；对齐失败则回滚关闭。
+- 单关节微动（0.05 rad）真机验证正常；A 方案（只下发变化关节）暂不实施。
+
+**相机**
+- 新增 3 路深度相机（`stereo_depth`、`waist_depth`、`body_back_depth`），共 8 路；前端标签与深度图 16UC1/mono16 解码兼容。
+- 容器启动脚本前置 ROS 原生 Python/AMENT/LD 路径，避免旧版 `shm_msgs` 遮蔽导致 `Image6m` 导入失败。
+
+**home 与零点**
+- `walker-s2` 内置 30 关节默认零点（`HOME_JOINT_VALUES_BY_MODEL['walker-s2']`），随包下发，解决换浏览器/打包后回零全 0 的问题。
+- 面板「重置零点」写入机器人本体 `/etc/robot-editor/home-pose.json`（按机型保存，deb conffile 保护，升级不覆盖，不上传云端）；welcome 下发 `homePose`，前端优先于内置值使用。
+
+**膝关节限位**
+- `L/R_knee_pitch_joint` 限位按 URDF 修正为 `[-2.2689, 0.0872]`；此前符号写反导致 home 值越界被钳制，表现为回 home 不动。
+
+**踝关节连杆换算（核心）**
+- 真机 SDK 踝关节是 inside/outside 两个独立 driver 电机，URDF 是串联 pitch/roll；两者不能直接一对一映射。
+- 换算（含真机方向符号，见 `bridge/dex/models/walker_s2/joint_map.py` 的 `ANKLE_LINKAGE`）：
+  - `pitch = sp·(inside - outside)/2`，`roll = sr·(inside + outside)/2`
+  - `inside = sp·pitch + sr·roll`，`outside = sr·roll - sp·pitch`
+  - 方向符号：pitch 的 L/R 均为 -1；roll 的 L=-1、R=+1（左右腿内长外短连杆镜像安装导致）。
+- 桥接 `_on_state()` 回读时换算 driver→pitch/roll，`_publish()` 下发时换算 pitch/roll→driver；前端、幽灵层、home 全程只看 URDF 语义角度。
+- 注意：pitch/roll 必须成对下发；前端全量同步控制天然满足。
+- 真机验证：换算回读与 SDK 原始 driver 精确对应；下发 pitch=0.1→实际 0.0989，roll 目标误差 <0.001 rad，两轴互不串扰。
+
+**部署与状态**
+- 当前版本 2.2.10-s2 arm64，安装在 `ubt-11-3`；前端 hash 与源码一致；桥接以 `walker-s2` 机型运行。
+- 机器人当前处于 full 开发者模式、`legControl=False`、未使能。
+- 已适配机型：S2（部分适配，真机验证）、C1/TienKung 系列（资源/代码层支持，待真机联调）；下一步计划 walker-c1 适配。
