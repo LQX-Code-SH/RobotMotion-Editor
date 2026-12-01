@@ -294,6 +294,21 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         self.assertAlmostEqual(entry['lower'], -1.5533)
         self.assertAlmostEqual(entry['upper'], 0.6109)
 
+    def test_knee_limits_follow_urdf(self):
+        """膝关节限位必须与 URDF 一致；之前符号写反导致 home 值越界被钳制。"""
+        jm = importlib.import_module('models.walker_s2.joint_map')
+        urdf = ROOT / ('robot/walker-s2/model/urdf/s2_v1_simple_gripper.urdf')
+        text = urdf.read_text(encoding='utf-8')
+        for name in ('L_knee_pitch_joint', 'R_knee_pitch_joint'):
+            entry = jm.BY_URDF.get(name)
+            self.assertIsNotNone(entry)
+            import re
+            m = re.search(r'<joint name="%s".*?<limit lower="([^"]+)" upper="([^"]+)"' % name,
+                          text, re.S)
+            self.assertIsNotNone(m, f'{name} limit in URDF')
+            self.assertAlmostEqual(entry['lower'], float(m.group(1)))
+            self.assertAlmostEqual(entry['upper'], float(m.group(2)))
+
     def test_controllable_groups_follow_developer_mode(self):
         """full 默认仅上肢(腿需显式开启)、upper 仅上肢、normal 全关。"""
         # dex_bridge 顶层按 --model 选择机型模块；用 walker-s2 加载以拿到真实函数。
