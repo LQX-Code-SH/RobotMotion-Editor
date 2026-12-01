@@ -46,8 +46,8 @@ LEG_JOINTS = [  # 运控独占，仅回读
     ('L_hip_roll_joint', 'L_hip_roll_joint', -0.4189, 2.6180),
     ('L_hip_yaw_joint', 'L_hip_yaw_joint', -1.3963, 4.4506),
     ('L_knee_pitch_joint', 'L_knee_pitch_joint', -2.2689, 0.0872),
-    # 真机 SDK 踝关节用 inside/outside driver 命名，与 URDF 的 pitch/roll 不同。
-    # outside ≈ +0.30（俯仰方向）对应 ankle_pitch；inside ≈ -0.30 对应 ankle_roll。
+    # 真机 SDK 踝关节用 inside/outside driver 命名，与 URDF 的 pitch/roll 不同，
+    # 由 ankle_from_drivers / ankle_to_drivers 做双向换算（见下方 ANKLE_LINKAGE）。
     ('L_ankle_pitch_joint', 'L_ankle_driver_outside_joint', -0.5235, 1.0471),
     ('L_ankle_roll_joint', 'L_ankle_driver_inside_joint', -0.5236, 0.5236),
     ('R_hip_pitch_joint', 'R_hip_pitch_joint', -3.0543, 2.7925),
@@ -61,12 +61,12 @@ LEG_JOINTS = [  # 运控独占，仅回读
 CONTROLLABLE_GROUPS = ('arm', 'head', 'waist')
 
 # 踝关节是并联机构：SDK 用两个独立 driver 电机，URDF 用串联 pitch/roll。
-# 基础换算（demo3 joint_state_bridge.py，暂定值，未经脚底/IMU 标定）：
-#   pitch = (inside + outside) / 2
-#   roll  = (inside - outside) / 2
+# 换算（真机实测标定，demo3 旧公式的 pitch/roll 标签写反，已互换）：
+#   pitch = (inside - outside) / 2
+#   roll  = (inside + outside) / 2
 # 逆换算（下发）：
 #   inside  = pitch + roll
-#   outside = pitch - roll
+#   outside = roll - pitch
 ANKLE_LINKAGE = {
     'L': {
         'inside': 'L_ankle_driver_inside_joint',
@@ -108,12 +108,12 @@ def ankle_driver_role(sdk_name):
 
 def ankle_from_drivers(inside, outside):
     """(inside, outside) 电机角 → (pitch, roll) URDF 角。"""
-    return (inside + outside) / 2.0, (inside - outside) / 2.0
+    return (inside - outside) / 2.0, (inside + outside) / 2.0
 
 
 def ankle_to_drivers(pitch, roll):
     """(pitch, roll) URDF 角 → (inside, outside) 电机角（含限位钳制）。"""
-    inside, outside = pitch + roll, pitch - roll
+    inside, outside = pitch + roll, roll - pitch
     ilo, ihi = ANKLE_DRIVER_LIMITS['inside']
     olo, ohi = ANKLE_DRIVER_LIMITS['outside']
     return max(ilo, min(ihi, inside)), max(olo, min(ohi, outside))
