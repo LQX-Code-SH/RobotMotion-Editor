@@ -32,6 +32,13 @@ if [ ! -f "$MODEL_FILE" ] && [ -f "$INDEX_FILE" ] && [ -f "$CONF" ]; then
     esac
 fi
 
+# ---- 本体零点记录（现场数据，已存在则原样保留，不上传云端）----
+HOME_POSE=/etc/robot-editor/home-pose.json
+if [ ! -f "$HOME_POSE" ]; then
+    printf '{}\n' > "$HOME_POSE" 2>/dev/null || true
+fi
+chmod 644 "$HOME_POSE" 2>/dev/null || true
+
 # ---- 前端站点 ----
 if [ -f "$SITE" ]; then
     ln -sf "$SITE" /etc/nginx/sites-enabled/robot-editor.conf

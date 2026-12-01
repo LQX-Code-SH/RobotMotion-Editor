@@ -97,7 +97,11 @@ sed -e "s|@VERSION@|${VERSION}|g" -e "s|@ARCH@|${ARCH}|g" \
     -e "s|@INSTALLED_SIZE@|${SIZE}|g" \
     "$ROOT/packaging/deb/control.in" > "$STAGE/DEBIAN/control"
 chmod 644 "$STAGE/DEBIAN/control"
-printf '/etc/robot-editor/bridge.conf\n/etc/nginx/sites-available/robot-editor.conf\n' \
+# 本体零点记录是现场数据：声明为 conffile，升级 deb 时不会被包内默认覆盖。
+# 包内放空骨架，postinst 仅在缺失时创建，已有文件原样保留。
+printf '{}\n' > "$STAGE/etc/robot-editor/home-pose.json"
+chmod 644 "$STAGE/etc/robot-editor/home-pose.json"
+printf '/etc/robot-editor/bridge.conf\n/etc/nginx/sites-available/robot-editor.conf\n/etc/robot-editor/home-pose.json\n' \
     > "$STAGE/DEBIAN/conffiles"
 chmod 644 "$STAGE/DEBIAN/conffiles"
 

@@ -42,6 +42,7 @@ import time
 # 机型模块通过 models.<机型>.* 显式包导入，sys.path 注入仅作为兼容旧模块的兜底。
 from models import MODEL_DIRS, DEFAULT_MODEL, bootstrap as _bootstrap_models, model_dir
 from models.contracts import BackendBundle
+import home_pose
 
 _pre_model = DEFAULT_MODEL
 for _i, _arg in enumerate(sys.argv):
@@ -597,6 +598,8 @@ class DexBridge:
         self._dev_mode = None       # Walker 系列开发者模式控制器
         # 下肢控制默认关闭：即使处于 full 开发者模式，也需前端显式开启才放开 leg。
         self._leg_control = False
+        # 本体零点快照：从机器人本地文件读取，不上传云端；升级由 conffile 保护。
+        self.home_pose = home_pose.load().get(self.model)
 
         self.log = print
         self.robot = None
@@ -828,6 +831,7 @@ class DexBridge:
             'controllableGroups': list(groups),
             'legLocked': 'leg' not in groups,
             'legControl': bool(self._leg_control),
+            'homePose': self.home_pose,
             'releaseAfterS': self.args.release_after_s,
             'hands': hands,
             'cameras': cameras,
@@ -1141,6 +1145,25 @@ class DexBridge:
 
         if kind == 'set_developer_mode':
             await self._handle_developer_mode(msg, send_ack, broadcast_ack, ws)
+            return
+
+        if kind == 'set_home':
+            # 「重置零点」写入机器人本体文件；只在本机保存，不上传云端。
+            pose = {
+                'joints': msg.get('joints') or {},
+                'hands': msg.get('hands'),
+                'vendor': msg.get('vendor'),
+                'savedAt': msg.get('savedAt') or int(time.time() * 1000),
+            }
+            ok, reason = home_pose.save(self.model, pose)
+            if ok:
+                self.home_pose = home_pose.load().get(self.model)
+                self.log(f'[home-pose] 已保存 {self.model} 的本体零点（'
+                         f'{len(self.home_pose["joints"])} 关节）')
+                await send_ack({'type': 'ack', 'for': 'set_home', 'accepted': True})
+            else:
+                await send_ack({'type': 'error', 'code': reason or 'save_failed',
+                                'message': f'保存本体零点失败：{reason}'})
             return
 
         if kind == 'set_leg_control':

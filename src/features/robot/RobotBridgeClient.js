@@ -270,6 +270,11 @@ export class RobotBridgeClient {
         return this.request('set_leg_control', { enabled: !!enabled }, 8000);
     }
 
+    /** 把当前姿态记录为机器人本体零点（只存本机，不上传云端）。 */
+    setHomePose(pose) {
+        return this.request('set_home', pose, 8000);
+    }
+
     getStatus() { this._send({ type: 'get_status' }); }
 
     // ---------- 相机（TienKung Dex 扩展） ----------

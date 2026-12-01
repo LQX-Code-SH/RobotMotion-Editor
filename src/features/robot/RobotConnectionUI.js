@@ -1385,8 +1385,13 @@ export class RobotConnectionUI {
         return `robot-home-pose:${this.device?.model || 'default'}`;
     }
 
-    /** 读取已记录的 home（真机当前姿态快照）；无记录返回 null。 */
+    /**
+     * 读取 home：优先机器人本体记录（welcome.homePose，永久保存在机器人上、
+     * 不上传云端），其次浏览器 localStorage 兼容旧数据，均无则返回 null。
+     */
     _loadHomePose() {
+        const onboard = this.client?.welcome?.homePose;
+        if (onboard?.joints && Object.keys(onboard.joints).length) return onboard;
         try {
             const raw = localStorage.getItem(this._homeStorageKey());
             if (!raw) return null;
@@ -1400,18 +1405,21 @@ export class RobotConnectionUI {
     _updateHomeInfo() {
         const el = document.getElementById('robot-home-info');
         if (!el) return;
+        const onboard = this.client?.welcome?.homePose;
         const saved = this._loadHomePose();
         if (!saved?.joints) {
-            el.textContent = '零点：内置采集值（可重置）';
+            el.textContent = `零点：${this.device?.model || ''} 内置采集值（可重置）`;
             return;
         }
         const count = Object.keys(saved.joints).length;
         const at = Number(saved.savedAt);
-        el.textContent = `零点已重置：${count} 关节${Number.isFinite(at) ? ` · ${new Date(at).toLocaleString()}` : ''}`;
+        el.textContent = `零点已重置：${count} 关节`
+            + (onboard?.joints ? '（机器人本体）' : '（浏览器）')
+            + `${Number.isFinite(at) ? ` · ${new Date(at).toLocaleString()}` : ''}`;
     }
 
-    /** 把真机当前姿态设为回零零点（关节 rad + 手部归一化），持久化到 localStorage。 */
-    _captureHomePose() {
+    /** 把真机当前姿态设为回零零点（关节 rad + 手部归一化），写入机器人本体文件。 */
+    async _captureHomePose() {
         if (!this._requireConnected(true)) return null;
         const age = this._telemetryAgeMs();
         if (age === null || age > TELEMETRY_MAX_AGE_MS) {
@@ -1440,14 +1448,23 @@ export class RobotConnectionUI {
             savedAt: Date.now()
         };
         try {
-            localStorage.setItem(this._homeStorageKey(), JSON.stringify(saved));
+            const ack = await this.client.setHomePose(saved);
+            if (!ack?.accepted) {
+                this.appendLog('error', `写入机器人本体零点失败：${ack?.message || ack?.code || '未知原因'}`);
+                return null;
+            }
         } catch (error) {
-            this.appendLog('error', `保存零点失败：${error.message}`);
+            this.appendLog('error', `写入机器人本体零点失败：${error.message}`);
             return null;
         }
+        // 本地副本仅作离线兼容：本体记录（welcome.homePose）始终优先。
+        try {
+            localStorage.setItem(this._homeStorageKey(), JSON.stringify(saved));
+        } catch { /* 浏览器禁用存储不影响本体记录 */ }
+        this.client.welcome.homePose = saved;
         this._updateHomeInfo();
-        this.appendLog('system', `零点已重置：${Object.keys(from).length} 关节`
-            + `${saved.vendor !== 'none' ? ` + ${saved.vendor} 手` : ''}。`);
+        this.appendLog('system', `零点已重置并保存到机器人本体：${Object.keys(from).length} 关节`
+            + `${saved.vendor !== 'none' ? ` + ${saved.vendor} 手` : ''}（不上传云端）。`);
         return saved;
     }
 

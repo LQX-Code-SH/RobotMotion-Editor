@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     HOME_HAND_VALUES,
     HOME_JOINT_VALUES,
+    HOME_JOINT_VALUES_BY_MODEL,
     clampSpeedDeg,
     degToRad,
     gripperNormalizedTargets,
@@ -288,6 +289,20 @@ test('HOME_JOINT_VALUES covers the measured upper body', () => {
     assert.equal(Object.keys(HOME_JOINT_VALUES).length, 19);
     assert.equal(homeTargetsFor(['elbow_pitch_l_joint']).elbow_pitch_l_joint,
         HOME_JOINT_VALUES.elbow_pitch_l_joint);
+});
+
+test('walker-s2 ships a fixed per-model home pose captured on-device', () => {
+    const s2 = HOME_JOINT_VALUES_BY_MODEL['walker-s2'];
+    assert.ok(s2, 'walker-s2 must have an in-package home pose');
+    assert.equal(Object.keys(s2).length, 30);
+    for (const name of ['L_shoulder_pitch_joint', 'R_hip_pitch_joint',
+        'L_ankle_pitch_joint', 'waist_yaw_joint', 'head_yaw_joint']) {
+        assert.ok(Number.isFinite(s2[name]), `${name} must be a finite rad value`);
+    }
+    assert.equal(homeTargetsFor(['L_hip_pitch_joint'], s2).L_hip_pitch_joint,
+        s2.L_hip_pitch_joint);
+    // 不同机型零点互不相同，不能串用。
+    assert.notEqual(HOME_JOINT_VALUES_BY_MODEL['walker-tienkung-pro'], s2);
 });
 
 test('degToRad clamps before converting', () => {

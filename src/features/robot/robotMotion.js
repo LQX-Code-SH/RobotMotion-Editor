@@ -115,6 +115,40 @@ export const HOME_JOINT_VALUES = Object.freeze({
  * 未重置过零点时用它取代通用（Dex）采集值；面板「重置零点」仍以 localStorage 为准。
  */
 export const HOME_JOINT_VALUES_BY_MODEL = Object.freeze({
+    // Walker S2 2026-12-01 在全身开发者模式下从 /mc/sdk/robot_state 实采的 30 关节。
+    // 随首次安装下发；面板「重置零点」的机器人本体记录优先于这里。
+    'walker-s2': Object.freeze({
+        L_ankle_pitch_joint: 0.29797577,
+        L_ankle_roll_joint: -0.29672941,
+        L_elbow_roll_joint: -0.00172573,
+        L_elbow_yaw_joint: -0.00009587,
+        L_hip_pitch_joint: 0.25751702,
+        L_hip_roll_joint: -0.00009587,
+        L_hip_yaw_joint: -0.00038350,
+        L_knee_pitch_joint: -0.55741027,
+        L_shoulder_pitch_joint: -0.00009587,
+        L_shoulder_roll_joint: 0.00124636,
+        L_shoulder_yaw_joint: -0.00009587,
+        L_wrist_pitch_joint: 0.00009587,
+        L_wrist_roll_joint: 0.00057524,
+        R_ankle_pitch_joint: 0.29797577,
+        R_ankle_roll_joint: -0.29826339,
+        R_elbow_roll_joint: -0.00134223,
+        R_elbow_yaw_joint: 0.00009587,
+        R_hip_pitch_joint: 0.25675003,
+        R_hip_roll_joint: -0.00019175,
+        R_hip_yaw_joint: -0.00086286,
+        R_knee_pitch_joint: -0.55779376,
+        R_shoulder_pitch_joint: 0.00019175,
+        R_shoulder_roll_joint: 0.00115049,
+        R_shoulder_yaw_joint: 0.00009587,
+        R_wrist_pitch_joint: 0.00000000,
+        R_wrist_roll_joint: 0.00028762,
+        head_pitch_joint: -0.00469782,
+        head_yaw_joint: -0.00047937,
+        waist_pitch_joint: -0.00019175,
+        waist_yaw_joint: 0.00009587
+    }),
     'walker-tienkung-pro': Object.freeze({
         head_roll_joint: -0.0021,
         head_pitch_joint: 0.006579,
