@@ -62,6 +62,7 @@ def save(model, pose, path=DEFAULT_PATH):
                 json.dump(all_models, handle, ensure_ascii=False, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(tmp, 0o644)
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
