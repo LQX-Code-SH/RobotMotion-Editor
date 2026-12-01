@@ -116,11 +116,11 @@ export const HOME_JOINT_VALUES = Object.freeze({
  */
 export const HOME_JOINT_VALUES_BY_MODEL = Object.freeze({
     // Walker S2 2026-12-01 在全身开发者模式下实采的 30 关节；踝关节为换算后的
-    // URDF pitch/roll 口径（pitch=(inside-outside)/2, roll=(inside+outside)/2）。
+    // URDF pitch/roll 口径（含真机方向符号，见 joint_map.py 的 ANKLE_LINKAGE）。
     // 随首次安装下发；面板「重置零点」的机器人本体记录优先于这里。
     'walker-s2': Object.freeze({
-        L_ankle_pitch_joint: -0.29735259,
-        L_ankle_roll_joint: 0.00062318,
+        L_ankle_pitch_joint: 0.29735259,
+        L_ankle_roll_joint: -0.00062318,
         L_elbow_roll_joint: -0.00172573,
         L_elbow_yaw_joint: -0.00009587,
         L_hip_pitch_joint: 0.25751702,
@@ -132,7 +132,7 @@ export const HOME_JOINT_VALUES_BY_MODEL = Object.freeze({
         L_shoulder_yaw_joint: -0.00009587,
         L_wrist_pitch_joint: 0.00009587,
         L_wrist_roll_joint: 0.00057524,
-        R_ankle_pitch_joint: -0.29811958,
+        R_ankle_pitch_joint: 0.29811958,
         R_ankle_roll_joint: -0.00014381,
         R_elbow_roll_joint: -0.00134223,
         R_elbow_yaw_joint: 0.00009587,

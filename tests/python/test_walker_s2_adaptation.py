@@ -270,16 +270,18 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         jm = importlib.import_module('models.walker_s2.joint_map')
         for side in ('L', 'R'):
             pair = jm.ANKLE_LINKAGE[side]
-            # 回读：pitch=(in-out)/2, roll=(in+out)/2
-            pitch, roll = jm.ankle_from_drivers(0.3, -0.2)
-            self.assertAlmostEqual(pitch, 0.25)
-            self.assertAlmostEqual(roll, 0.05)
+            pair = jm.ANKLE_LINKAGE[side]
+            sp, sr = pair['pitch_sign'], pair['roll_sign']
+            # 回读：pitch=sp*(in-out)/2, roll=sr*(in+out)/2
+            pitch, roll = jm.ankle_from_drivers(0.3, -0.2, side)
+            self.assertAlmostEqual(pitch, sp * 0.25)
+            self.assertAlmostEqual(roll, sr * 0.05)
             # 下发逆换算应还原
-            inside, outside = jm.ankle_to_drivers(pitch, roll)
+            inside, outside = jm.ankle_to_drivers(pitch, roll, side)
             self.assertAlmostEqual(inside, 0.3)
             self.assertAlmostEqual(outside, -0.2)
             # driver 限位钳制
-            inside, outside = jm.ankle_to_drivers(2.0, -2.0)
+            inside, outside = jm.ankle_to_drivers(2.0, -2.0, side)
             self.assertLessEqual(inside, 0.6632)
             self.assertGreaterEqual(outside, -0.6632)
             self.assertEqual(jm.ankle_side_for_urdf(pair['pitch']), side)

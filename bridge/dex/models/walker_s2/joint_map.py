@@ -61,24 +61,30 @@ LEG_JOINTS = [  # 运控独占，仅回读
 CONTROLLABLE_GROUPS = ('arm', 'head', 'waist')
 
 # 踝关节是并联机构：SDK 用两个独立 driver 电机，URDF 用串联 pitch/roll。
-# 换算（真机实测标定，demo3 旧公式的 pitch/roll 标签写反，已互换）：
+# 基础换算（demo3 旧公式的 pitch/roll 标签写反，已互换）：
 #   pitch = (inside - outside) / 2
 #   roll  = (inside + outside) / 2
-# 逆换算（下发）：
-#   inside  = pitch + roll
-#   outside = roll - pitch
+# 真机方向标定（front 视角）：
+#   pitch：L/R 均与真机相反 → 取反
+#   roll ：L 与真机相反，R 正常 → 只 L 取反
+# 最终：pitch = sp*(in-out)/2, roll = sr*(in+out)/2
+#       inside  = sp*pitch + sr*roll, outside = sr*roll - sp*pitch
 ANKLE_LINKAGE = {
     'L': {
         'inside': 'L_ankle_driver_inside_joint',
         'outside': 'L_ankle_driver_outside_joint',
         'pitch': 'L_ankle_pitch_joint',
         'roll': 'L_ankle_roll_joint',
+        'pitch_sign': -1.0,
+        'roll_sign': -1.0,
     },
     'R': {
         'inside': 'R_ankle_driver_inside_joint',
         'outside': 'R_ankle_driver_outside_joint',
         'pitch': 'R_ankle_pitch_joint',
         'roll': 'R_ankle_roll_joint',
+        'pitch_sign': -1.0,
+        'roll_sign': 1.0,
     },
 }
 # driver 电机限位（motion 板 transmissions.yaml），换算后需钳制在此范围内。
@@ -106,14 +112,19 @@ def ankle_driver_role(sdk_name):
     return _ANKLE_DRIVER_INDEX.get(sdk_name)
 
 
-def ankle_from_drivers(inside, outside):
-    """(inside, outside) 电机角 → (pitch, roll) URDF 角。"""
-    return (inside - outside) / 2.0, (inside + outside) / 2.0
+def ankle_from_drivers(inside, outside, side):
+    """(inside, outside) 电机角 → (pitch, roll) URDF 角（含方向符号）。"""
+    pair = ANKLE_LINKAGE[side]
+    sp, sr = pair['pitch_sign'], pair['roll_sign']
+    return sp * (inside - outside) / 2.0, sr * (inside + outside) / 2.0
 
 
-def ankle_to_drivers(pitch, roll):
-    """(pitch, roll) URDF 角 → (inside, outside) 电机角（含限位钳制）。"""
-    inside, outside = pitch + roll, roll - pitch
+def ankle_to_drivers(pitch, roll, side):
+    """(pitch, roll) URDF 角 → (inside, outside) 电机角（含方向与限位）。"""
+    pair = ANKLE_LINKAGE[side]
+    sp, sr = pair['pitch_sign'], pair['roll_sign']
+    inside = sp * pitch + sr * roll
+    outside = sr * roll - sp * pitch
     ilo, ihi = ANKLE_DRIVER_LIMITS['inside']
     olo, ohi = ANKLE_DRIVER_LIMITS['outside']
     return max(ilo, min(ihi, inside)), max(olo, min(ohi, outside))

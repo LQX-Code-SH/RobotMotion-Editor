@@ -118,7 +118,7 @@ class WalkerRobot:
                 o_idx = name_to_idx.get(pair['outside'])
                 if i_idx is None or o_idx is None:
                     continue
-                pitch, roll = ankle_from(_at(positions, i_idx), _at(positions, o_idx))
+                pitch, roll = ankle_from(_at(positions, i_idx), _at(positions, o_idx), side)
                 ankle_urdf[pair['pitch']] = pitch
                 ankle_urdf[pair['roll']] = roll
 
@@ -192,7 +192,7 @@ class WalkerRobot:
                 continue
             pitch = self.jm.clamp(pair['pitch'], vals[pair['pitch']])
             roll = self.jm.clamp(pair['roll'], vals[pair['roll']])
-            inside, outside = ankle_to(pitch, roll)
+            inside, outside = ankle_to(pitch, roll, side)
             for sdk_name, value in ((pair['inside'], inside), (pair['outside'], outside)):
                 cmd = JointCmd()
                 cmd.name = sdk_name
