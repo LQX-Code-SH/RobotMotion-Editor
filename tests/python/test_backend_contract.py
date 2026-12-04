@@ -189,6 +189,13 @@ class BackendContractTest(unittest.TestCase):
             timer.fire()
 
     @staticmethod
+    def last_command(node, group):
+        for pub in reversed(node.publishers):
+            if pub.topic == f'/{group}/cmd' and pub.messages:
+                return pub.messages[-1]
+        return None
+
+    @staticmethod
     def controllable_joint(jm):
         for name, entry in jm.BY_URDF.items():
             if entry.get('group') in jm.CONTROLLABLE_GROUPS:
@@ -331,6 +338,29 @@ class BackendContractTest(unittest.TestCase):
         robot.enable()
         self.assertIn(joint, robot._command)
         self.assertAlmostEqual(robot._command[joint], -0.15)
+
+    def test_dex_first_enable_ramps_arm_cur_once(self):
+        node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-dex')
+        self.seed_controllable_state(robot, jm)
+        with robot._lock:
+            for name, entry in jm.BY_URDF.items():
+                if entry.get('group') == 'arm':
+                    robot._state[name]['effort'] = 0.5
+
+        robot.enable()
+        self.fire_timers(node)
+        msg = self.last_command(node, 'arm')
+        self.assertIsNotNone(msg)
+        self.assertTrue(robot._cur_takeover_done)
+        self.assertGreater(msg.ctrl[0].cur, 0.4)
+        self.assertLess(msg.ctrl[0].cur, 10.0)
+
+        robot.disable()
+        robot.enable()
+        self.fire_timers(node)
+        msg2 = self.last_command(node, 'arm')
+        self.assertIsNotNone(msg2)
+        self.assertEqual(msg2.ctrl[0].cur, 10.0)
 
     def test_pro_enable_ignores_stale_zero_state(self):
         _node, robot, _hands, _cameras, jm = self.make_backends('walker-tienkung-pro')

@@ -214,6 +214,10 @@ def parse_args(argv=None):
                         help='驱动侧电流限幅 A（厂商头/腰 demo 用 40）')
     parser.add_argument('--release-after-s', type=float, default=5.0,
                         help='轨迹结束/停止后静置多少秒自动失能释放双臂（0=不自动释放，会一直保持）')
+    parser.add_argument('--cur-takeover-s', type=float, default=2.0,
+                        help='首次网页连接时双臂 cur 从实测电流递增到上限的秒数（0=关闭）')
+    parser.add_argument('--cur-takeover-min', type=float, default=0.2,
+                        help='首次接管起始电流下限 A（实测电流过小则用它）')
     parser.add_argument('--camera-width', type=int, default=640)
     parser.add_argument('--dry-run', action='store_true', help='不连接 ROS，仅验证协议')
     parser.add_argument('--trace', action='store_true',

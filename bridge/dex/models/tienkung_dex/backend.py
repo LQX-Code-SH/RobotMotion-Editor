@@ -23,6 +23,8 @@ def create_backends(node, args, log=print) -> BackendBundle:
         cur=args.cur,
         release_after_s=args.release_after_s,
         logger=log,
+        cur_takeover_s=float(getattr(args, 'cur_takeover_s', 2.0)),
+        cur_takeover_min=float(getattr(args, 'cur_takeover_min', 0.2)),
     )
     # auto 手型探测的启动等待窗口与可中断事件（SIGTERM 时立即退出等待）
     hands = create_hands(

@@ -100,6 +100,7 @@ cmd_effective() {
     local key value
     for key in ROS_SETUP BRIDGE_MODEL BRIDGE_HAND BRIDGE_RATE BRIDGE_SPD BRIDGE_CUR \
                BRIDGE_MAX_SPEED BRIDGE_HAND_PROBE_TIMEOUT BRIDGE_RELEASE_AFTER \
+               BRIDGE_CUR_TAKEOVER_S BRIDGE_CUR_TAKEOVER_MIN \
                BRIDGE_EXTRA WS_PORT STATUS_PORT CAMERA_PORT BEACON_PORT; do
         eval "value=\${$key:-}"
         printf '%s=%s\n' "$key" "$value"
@@ -178,6 +179,8 @@ cmd_exec() {
         --cur "${BRIDGE_CUR:-10}"
         --max-speed "${BRIDGE_MAX_SPEED:-1.2}"
         --release-after-s "${BRIDGE_RELEASE_AFTER:-5}"
+        --cur-takeover-s "${BRIDGE_CUR_TAKEOVER_S:-2}"
+        --cur-takeover-min "${BRIDGE_CUR_TAKEOVER_MIN:-0.2}"
     )
     [ -n "${BRIDGE_NAME:-}" ] && args+=(--name "$BRIDGE_NAME")
     # BRIDGE_EXTRA 允许填多个开关（如 "--trace"），按空格拆分

@@ -43,6 +43,9 @@ DEFAULT_CUR = 10.0     # A
 WAIST_YAW_MIN_CUR = 40.0  # 腰部 yaw 负载大，SDK 实测 cur<40 到不了位
 STATE_FRESH_S = 0.5    # 状态缓存超过该时长视为未就绪，不用于初始化命令起点
 WARMUP_S = 0.8         # 使能后全量当前位姿预热时长，消耗驱动冷启动缓存
+# 首次网页连接接管：cur 从真机当前保持电流递增到配置上限，避免原生 PVT → 位置模式突变。
+CUR_TAKEOVER_S = 2.0
+CUR_TAKEOVER_MIN = 0.2
 
 MODE_POSITION = 0
 
@@ -67,7 +70,8 @@ class DexRobot:
     """关节组控制与状态缓存。"""
 
     def __init__(self, node, rate_hz=50.0, max_joint_speed=1.2,
-                 spd=DEFAULT_SPD, cur=DEFAULT_CUR, release_after_s=5.0, logger=print):
+                 spd=DEFAULT_SPD, cur=DEFAULT_CUR, release_after_s=5.0, logger=print,
+                 cur_takeover_s=CUR_TAKEOVER_S, cur_takeover_min=CUR_TAKEOVER_MIN):
         self.node = node
         self.rate_hz = float(rate_hz)
         self.max_joint_speed = float(max_joint_speed)
@@ -77,6 +81,8 @@ class DexRobot:
         # 轨迹结束/停止后静置多久自动失能（0 = 不自动释放，会一直保持）
         self.release_after_s = max(0.0, float(release_after_s or 0.0))
         self.log = logger
+        self.cur_takeover_s = max(0.0, float(cur_takeover_s or 0.0))
+        self.cur_takeover_min = float(cur_takeover_min)
 
         self.enabled = False
         self.mode = 'idle'          # idle | follow | execute
@@ -98,6 +104,11 @@ class DexRobot:
         self._warmup_pending = False  # 状态未就绪，等状态到齐再补预热
         self._warmup_until = 0.0    # 使能预热 burst 截止时间；0 表示非 burst
         self._warmup_targets = {}   # 使能预热期间发布的目标快照，用于判断是否仍未被用户覆盖
+        # 首次网页连接的一次性 cur 接管（进程生命周期内只做一次）
+        self._cur_takeover_done = False
+        self._cur_takeover_pending = False
+        self._cur_takeover_until = 0.0
+        self._cur_takeover_start = {}  # sdk_id -> 起始电流 A
 
         self._pubs = {}
         self._msg_cls = {}
@@ -148,6 +159,41 @@ class DexRobot:
         self._timer = self.node.create_timer(period, self._tick)
         self.log(f'[dex] 关节控制已就绪：{self.rate_hz:.0f}Hz，可控制组 {CONTROLLABLE_GROUPS}，'
                  f'spd={self.spd:g} rad/s，cur={self.cur:g} A')
+
+    # ---------- 首次连接 cur 接管 ----------
+
+    def _arm_current_snapshot_locked(self):
+        """双臂 SDK ID -> 起始电流；要求全部臂关节有新鲜电流读数。"""
+        if self.cur_takeover_s <= 0:
+            return None
+        snapshot = {}
+        for (group, sdk_id), entry in BY_GROUP_ID.items():
+            if group != 'arm':
+                continue
+            state = self._state.get(entry['urdf'])
+            if not state or not math.isfinite(state.get('effort', float('nan'))):
+                return None
+            current = abs(float(state['effort']))
+            snapshot[sdk_id] = min(self.cur, max(self.cur_takeover_min, current))
+        return snapshot if len(snapshot) == 14 else None
+
+    def _start_cur_takeover_locked(self):
+        """进程生命周期内只做一次：首次网页连接时从实测电流递增到配置上限。"""
+        if (self._cur_takeover_done or not self._cur_takeover_pending
+                or not self.enabled or self.estop):
+            return False
+        snapshot = self._arm_current_snapshot_locked()
+        if snapshot is None:
+            return False
+        self._cur_takeover_start = snapshot
+        self._cur_takeover_until = time.monotonic() + self.cur_takeover_s
+        self._cur_takeover_pending = False
+        self._cur_takeover_done = True
+        if self._warmup_until:
+            self._warmup_until = max(self._warmup_until, self._cur_takeover_until)
+        self.log(f'[dex] 首次连接 cur 接管 {self.cur_takeover_s:g}s：'
+                 f'{len(snapshot)} 个臂关节从实测电流递增到 {self.cur:g}A')
+        return True
 
     def _setup_estop_sub(self):
         """急停状态订阅；消息类缺失时降级为无急停守卫并告警。"""
@@ -217,6 +263,8 @@ class DexRobot:
             if self._warmup_pending:
                 self._warmup_pending = not self._start_warmup_locked(
                     hold=self.mode == 'follow')
+            if self._cur_takeover_pending:
+                self._start_cur_takeover_locked()
 
     # ---------- 自动失能（释放双臂保持） ----------
 
@@ -243,6 +291,9 @@ class DexRobot:
         self._warmup_pending = False
         self._warmup_until = 0.0
         self._warmup_targets = {}
+        self._cur_takeover_pending = False
+        self._cur_takeover_until = 0.0
+        self._cur_takeover_start = {}
         return True
 
     # ---------- 周期控制 ----------
@@ -303,14 +354,24 @@ class DexRobot:
         msg.header.frame_id = group
         msg.mode = MODE_POSITION
         msg.label = 0
+        now = time.monotonic()
+        takeover_alpha = 0.0
+        if (self._cur_takeover_until and self.cur_takeover_s > 0
+                and now < self._cur_takeover_until):
+            takeover_alpha = min(1.0, (self._cur_takeover_until - now) / self.cur_takeover_s)
         ctrls = []
         for sdk_id, pos in items:
             ctrl = self._motor_ctrl_cls()
             ctrl.name = sdk_id
             ctrl.pos = float(pos)
             ctrl.spd = self.spd
-            ctrl.cur = (max(self.cur, WAIST_YAW_MIN_CUR)
+            base_cur = (max(self.cur, WAIST_YAW_MIN_CUR)
                         if (group == 'waist' and sdk_id == 33) else self.cur)
+            if group == 'arm' and takeover_alpha > 0:
+                cur0 = self._cur_takeover_start.get(sdk_id, base_cur)
+                ctrl.cur = cur0 + (base_cur - cur0) * (1.0 - takeover_alpha)
+            else:
+                ctrl.cur = base_cur
             ctrl.kp = 0.0
             ctrl.kd = 0.0
             ctrl.tor = 0.0
@@ -374,6 +435,11 @@ class DexRobot:
                     self._command = ({name: state['position'] for name, state in self._state.items()}
                                      if fresh else {})
                     self._warmup_pending = True
+                # 首次网页连接触发一次 cur 接管；后续 enable 不再重复。
+                if (self.cur_takeover_s > 0 and not self._cur_takeover_done
+                        and not self._cur_takeover_pending):
+                    self._cur_takeover_pending = True
+                    self._start_cur_takeover_locked()
             self.enabled = True
             self._release_at = None
         return True, ''
@@ -389,6 +455,9 @@ class DexRobot:
             self._warmup_pending = False
             self._warmup_until = 0.0
             self._warmup_targets = {}
+            self._cur_takeover_pending = False
+            self._cur_takeover_until = 0.0
+            self._cur_takeover_start = {}
         return True, ''
 
     def set_mode(self, mode):
@@ -512,6 +581,9 @@ class DexRobot:
             self._warmup_pending = False
             self._warmup_until = 0.0
             self._warmup_targets = {}
+            self._cur_takeover_pending = False
+            self._cur_takeover_until = 0.0
+            self._cur_takeover_start = {}
             self.estop = True
             self.estop_reason = 'software'
         self._events.append({'level': 'warning', 'message': '软件急停：已停止下发'})
