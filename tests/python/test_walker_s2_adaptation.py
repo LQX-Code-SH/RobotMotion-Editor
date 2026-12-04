@@ -327,6 +327,10 @@ class WalkerS2AdaptationTest(unittest.TestCase):
         finally:
             sys.argv = old_argv
         self.assertEqual(dex.controllable_groups_for_mode('normal'), ())
+        # 无开发者模式的机型（Dex / dry-run）仍开放上肢组，否则 welcome 无可控关节。
+        self.assertEqual(
+            dex.controllable_groups_for_mode('normal', developer_available=False),
+            ('arm', 'head', 'waist'))
         self.assertEqual(dex.controllable_groups_for_mode('upper'), ('arm', 'head', 'waist'))
         # full 默认仍不开放腿；仅显式开启才包含 leg
         full = dex.controllable_groups_for_mode('full')

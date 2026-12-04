@@ -45,7 +45,6 @@ STATE_FRESH_S = 0.5    # 状态缓存超过该时长视为未就绪，不用于�
 WARMUP_S = 0.8         # 使能后全量当前位姿预热时长，消耗驱动冷启动缓存
 
 MODE_POSITION = 0
-MODE_IMPEDANCE = 1
 
 
 def _status_qos(depth=10):
@@ -199,8 +198,9 @@ class DexRobot:
                     continue
                 try:
                     position = float(getattr(item, 'pos', None))
-                    velocity = float(getattr(item, 'vel', 0.0) or 0.0)
-                    effort = float(getattr(item, 'tor', 0.0) or 0.0)
+                    # MotorStatus 实际字段是 speed/current；兼容旧 mock 的 vel/tor。
+                    velocity = float(getattr(item, 'speed', getattr(item, 'vel', 0.0)) or 0.0)
+                    effort = float(getattr(item, 'current', getattr(item, 'tor', 0.0)) or 0.0)
                 except (TypeError, ValueError):
                     continue
                 if not (math.isfinite(position) and math.isfinite(velocity)

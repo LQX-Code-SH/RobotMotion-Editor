@@ -305,6 +305,19 @@ test('walker-s2 ships a fixed per-model home pose captured on-device', () => {
     assert.notEqual(HOME_JOINT_VALUES_BY_MODEL['walker-tienkung-pro'], s2);
 });
 
+test('walker-tienkung-dex ships a fixed per-model home pose captured on-device', () => {
+    const dex = HOME_JOINT_VALUES_BY_MODEL['walker-tienkung-dex'];
+    assert.ok(dex, 'walker-tienkung-dex must have an in-package home pose');
+    assert.equal(Object.keys(dex).length, 31);
+    for (const name of ['shoulder_pitch_l_joint', 'elbow_pitch_r_joint',
+        'waist_yaw_joint', 'head_yaw_joint', 'ankle_roll_r_joint']) {
+        assert.ok(Number.isFinite(dex[name]), `${name} must be a finite rad value`);
+    }
+    assert.equal(homeTargetsFor(['head_yaw_joint'], dex).head_yaw_joint,
+        dex.head_yaw_joint);
+    assert.notEqual(HOME_JOINT_VALUES_BY_MODEL['walker-tienkung-pro'], dex);
+});
+
 test('degToRad clamps before converting', () => {
     assert.equal(degToRad(90), 45 * Math.PI / 180);
     assert.equal(degToRad(1), 5 * Math.PI / 180);

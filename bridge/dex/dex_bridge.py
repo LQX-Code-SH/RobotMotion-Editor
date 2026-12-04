@@ -77,14 +77,17 @@ def developer_mode_display(info):
     return 'full' if info.get('enabled') is True else 'normal'
 
 
-def controllable_groups_for_mode(mode, leg_enabled=False):
+def controllable_groups_for_mode(mode, leg_enabled=False, developer_available=True):
     """开发者模式决定对外开放的关节组。
 
     normal：全部不开放；upper/未知：仅模块声明的上肢组（arm/head/waist）；
     full：默认仍只上肢，只有显式 leg_enabled=True 才额外放开 leg。
     下肢控制默认关闭，避免误操作；'other' 是夹爪等被动关节，走独立通道不下发。
+
+    不支持开发者模式的机型（如 TienKung Dex、dry-run）没有 normal 概念，
+    仍按上肢组开放，否则 welcome 里全部关节 controllable=false，网页无法回零。
     """
-    if mode == 'normal':
+    if mode == 'normal' and developer_available:
         return ()
     groups = list(CONTROLLABLE_GROUPS)
     if mode == 'full' and leg_enabled:
@@ -790,8 +793,7 @@ class DexBridge:
 
         dev_info = (self._dev_mode.describe()
                     if getattr(self, '_dev_mode', None) else {})
-        dev_mode = developer_mode_display(dev_info)
-        groups = controllable_groups_for_mode(dev_mode, self._leg_control)
+        groups = self._current_groups()
 
         # 手部关节不参与关节目标协议，但需出现在 joints 列表里，
         # 以免网页端把模型中的手指关节误判为"真机上不存在"。
@@ -839,11 +841,19 @@ class DexBridge:
             'uptimeMs': int((time.time() - self.started_at) * 1000),
         }
 
+    def _current_groups(self):
+        """当前对外开放的关节组：不支持开发者模式的机型仍开放上肢组。"""
+        dev_info = self._dev_mode.describe() if getattr(self, '_dev_mode', None) else {}
+        available = bool(dev_info.get(
+            'available', getattr(self._dev_mode, 'available', False)))
+        return controllable_groups_for_mode(
+            developer_mode_display(dev_info), self._leg_control,
+            developer_available=available)
+
     def _sync_robot_groups(self):
         """按当前开发者模式刷新桥接侧可控组；每次状态广播都会调用，
         这样即使 ROS 侧模式被外部改变（不经本桥接）也能跟随。"""
-        dev_info = self._dev_mode.describe() if getattr(self, '_dev_mode', None) else {}
-        groups = controllable_groups_for_mode(developer_mode_display(dev_info), self._leg_control)
+        groups = self._current_groups()
         if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
             self.robot.set_controllable_groups(groups)
         return groups
@@ -1068,7 +1078,7 @@ class DexBridge:
             if mode_now != 'full' and self._leg_control:
                 self._leg_control = False
                 self.log('[leg-control] 已退出全身模式，自动关闭下肢控制')
-            groups = controllable_groups_for_mode(mode_now, self._leg_control)
+            groups = self._current_groups()
             if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
                 self.robot.set_controllable_groups(groups)
             self.log(f'[dev-mode] 可控关节组 = {list(groups)}')
@@ -1184,7 +1194,7 @@ class DexBridge:
                                 'message': '请先失能后再切换下肢控制'})
                 return
             self._leg_control = enabled
-            groups = controllable_groups_for_mode(mode, self._leg_control)
+            groups = self._current_groups()
             if self.robot is not None and hasattr(self.robot, 'set_controllable_groups'):
                 self.robot.set_controllable_groups(groups)
             self.log(f'[leg-control] {"开启" if enabled else "关闭"}下肢控制：'

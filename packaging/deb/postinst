@@ -8,6 +8,7 @@ CONF=/etc/robot-editor/bridge.conf
 UNIT=/usr/lib/systemd/system/robot-editor.service
 MODEL_FILE=/etc/robot-editor/model
 INDEX_FILE=/usr/share/robot-editor/firmwares/index.tsv
+run_user=$(sed -n 's/^User=//p' "$UNIT" 2>/dev/null | head -1)
 
 systemctl daemon-reload >/dev/null 2>&1 || true
 
@@ -78,17 +79,36 @@ ss -lun 2>/dev/null | grep -q ":45678 " && \
 # ---- Python 依赖：websockets >= 11 ----
 # Ubuntu 22.04 的 apt python3-websockets 是 9.1，与 Python 3.10 的 asyncio API 不兼容
 # （websockets.connect() 报 loop 参数错误）。改用 pip 安装兼容版本。
-if ! python3 -c 'import websockets, sys; sys.exit(0 if int(websockets.__version__.split(".")[0]) >= 11 else 1)' >/dev/null 2>&1; then
+# 检查必须在桥接运行用户下进行：root 与运行用户可能看到不同 site-packages
+# （Jazzy 上 nvidia 用户有 15.x，root 只有系统 10.x）。
+ws_check='import websockets, sys; sys.exit(0 if int(str(websockets.__version__).split(".")[0]) >= 11 else 1)'
+ws_ready=0
+if [ -n "$run_user" ] && command -v su >/dev/null 2>&1; then
+    su -s /bin/sh "$run_user" -c "python3 -c '$ws_check'" >/dev/null 2>&1 && ws_ready=1
+else
+    python3 -c "$ws_check" >/dev/null 2>&1 && ws_ready=1
+fi
+if [ "$ws_ready" -ne 1 ]; then
     echo "robot-editor: 安装兼容版 websockets（>=11）..." >&2
-    if ! python3 -m pip install --no-input --disable-pip-version-check \
-        --upgrade 'websockets>=11,<15' >/dev/null; then
-        echo "robot-editor: 错误：websockets 安装失败，桥接无法启动" >&2
-        echo "             请手动执行：python3 -m pip install 'websockets>=11,<15'" >&2
-        exit 1
+    # Python 3.12 / Debian 12+ 的 PEP 668 会拒绝直接 pip install；老 pip 不识别该参数。
+    pip_break=""
+    if python3 -m pip install --help 2>/dev/null | grep -q -- '--break-system-packages'; then
+        pip_break="--break-system-packages"
+    fi
+    pip_flags="--no-input --disable-pip-version-check --timeout 10 --retries 2 $pip_break"
+    # shellcheck disable=SC2086
+    if ! python3 -m pip install $pip_flags --upgrade 'websockets>=11,<15' >/dev/null; then
+        echo "robot-editor: 默认 PyPI 不可用，改用清华镜像重试..." >&2
+        # shellcheck disable=SC2086
+        if ! python3 -m pip install $pip_flags --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+            --upgrade 'websockets>=11,<15' >/dev/null; then
+            echo "robot-editor: 错误：websockets 安装失败，桥接无法启动" >&2
+            echo "             请手动执行：python3 -m pip install 'websockets>=11,<15'" >&2
+            exit 1
+        fi
     fi
 fi
 
-run_user=$(sed -n 's/^User=//p' "$UNIT" 2>/dev/null | head -1)
 if [ -n "$run_user" ] && command -v su >/dev/null 2>&1; then
     if ! su -s /bin/sh "$run_user" -c 'python3 -c "import websockets"' >/dev/null 2>&1; then
         echo "robot-editor: 警告：用户 $run_user 下无法导入 websockets" >&2
