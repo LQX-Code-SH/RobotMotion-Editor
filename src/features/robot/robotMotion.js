@@ -1,4 +1,5 @@
 import { evaluateClip } from '../animation/core/BezierEvaluator.js';
+import { MODEL_TO_SDK_JOINTS } from './robotSync.js';
 
 /**
  * 真机上肢动作规划（纯逻辑，不碰 DOM / WebSocket，便于单测）。
@@ -271,17 +272,18 @@ export function selectUpperBodyTargets(pose, device) {
     }
     const declared = joints.size > 0;
 
-    for (const [name, value] of Object.entries(pose)) {
+    for (const [rawName, value] of Object.entries(pose)) {
         if (!Number.isFinite(value)) continue;
+        const name = MODEL_TO_SDK_JOINTS[rawName] || rawName;
         const joint = joints.get(name);
 
         if (!joint) {
             if (declared) {
-                ignored.push(name);
+                ignored.push(rawName);
                 continue;
             }
             if (!isUpperBodyGroup(inferJointGroup(name, null))) {
-                ignored.push(name);
+                ignored.push(rawName);
                 continue;
             }
             targets[name] = value;
@@ -289,12 +291,12 @@ export function selectUpperBodyTargets(pose, device) {
         }
 
         if (joint.controllable === false) {
-            ignored.push(name);
+            ignored.push(rawName);
             continue;
         }
         const group = inferJointGroup(name, joint);
         if (group === 'hand') {
-            ignored.push(name);
+            ignored.push(rawName);
             continue;
         }
         targets[name] = value;

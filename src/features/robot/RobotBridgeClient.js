@@ -209,8 +209,8 @@ export class RobotBridgeClient {
         });
     }
 
-    setMode(mode) { return this.request('set_mode', { mode }); }
-    enable() { return this.request('enable'); }
+    setMode(mode) { return this.request('set_mode', { mode }, 12000); }
+    enable() { return this.request('enable', {}, 12000); }
     disable() { return this.request('disable'); }
 
     /**

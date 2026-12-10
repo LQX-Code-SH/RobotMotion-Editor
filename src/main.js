@@ -17,10 +17,13 @@ import { USDViewerManager } from './features/viewport/renderer/USDViewerManager.
 import { MujocoSimulationManager } from './features/viewport/renderer/MujocoSimulationManager.js';
 import { i18n } from './utils/i18n.js';
 import { PoseController } from './features/animation/runtime/PoseController.js';
+import { classifyJointPart, isPassiveHandJoint, isScalarJoint } from './models/UnifiedRobotModel.js';
 import { AnimationWorkspace } from './features/animation/ui/AnimationWorkspace.js';
 import { MobileLayout } from './features/workspace/ui/MobileLayout.js';
 import { ViewGizmo } from './features/workspace/ui/ViewGizmo.js';
 import { RobotConnectionUI } from './features/robot/RobotConnectionUI.js';
+import { inferJointGroup } from './features/robot/robotMotion.js';
+import { MODEL_TO_SDK_JOINTS } from './features/robot/robotSync.js';
 import { RobotGhost } from './features/robot/RobotGhost.js';
 import { RobotCatalogUI } from './features/robot/RobotCatalogUI.js';
 import { isVisualizationObject } from './utils/JointDragControls.js';
@@ -229,7 +232,9 @@ class App {
                 animationWorkspace: this.animationWorkspace,
                 sceneManager: this.sceneManager,
                 endEffectorIKControls: this.endEffectorIKControls,
-                robotGhost: this.robotGhost
+                robotGhost: this.robotGhost,
+                onStateChange: (state, message) =>
+                    this._postParentEvent?.('connection-state', { state, message })
             });
             this.robotConnectionUI.init();
             window.robotConnectionUI = this.robotConnectionUI;
@@ -246,6 +251,7 @@ class App {
             });
             this.robotCatalogUI.init();
             window.robotCatalogUI = this.robotCatalogUI;
+            this._installParentCommandBridge();
 
             // Set measurement update callback
             this.sceneManager.onMeasurementUpdate = () => {
@@ -341,6 +347,186 @@ class App {
         } catch (error) {
             console.error('Initialization error:', error);
         }
+    }
+
+    /** 供 LabView iframe 调用的父窗口命令桥。 */
+    _installParentCommandBridge() {
+        if (this._parentBridgeInstalled) return;
+        this._parentBridgeInstalled = true;
+
+        const post = (message) => {
+            if (window.parent !== window) {
+                window.parent.postMessage(message, window.location.origin);
+            }
+        };
+        this._postParentEvent = (event, payload) => post({
+            source: 'robotmotion-editor',
+            type: 'rme-event',
+            version: 1,
+            timestamp: Date.now(),
+            event,
+            payload
+        });
+
+        window.addEventListener('message', async (event) => {
+            if (event.source !== window.parent) return;
+            if (event.origin !== window.location.origin) return;
+            const data = event.data;
+            if (!data || data.source !== 'thinker-labview' || data.type !== 'rme-command') return;
+
+            const id = data.id || String(Date.now());
+            const command = data.command;
+            const payload = data.payload || {};
+            let ok = false;
+            let result = null;
+            let error = '';
+
+            try {
+                if (command === 'selectModel') {
+                    result = await this._rmeSelectModel(payload);
+                    ok = true;
+                } else if (command === 'configure') {
+                    if (payload.address) this._rmeSetAddress(payload.address);
+                    if (payload.deviceId) this.robotConnectionUI?.setDesiredDeviceId?.(payload.deviceId);
+                    if (payload.modelId || payload.model) await this._rmeSelectModel(payload);
+                    result = this._rmeCommandStatus();
+                    ok = true;
+                } else if (command === 'setAddress') {
+                    this._rmeSetAddress(payload.address);
+                    result = this._rmeCommandStatus();
+                    ok = true;
+                } else if (command === 'connect') {
+                    if (payload.address) this._rmeSetAddress(payload.address);
+                    if (payload.deviceId) this.robotConnectionUI?.setDesiredDeviceId?.(payload.deviceId);
+                    if (payload.modelId || payload.model) await this._rmeSelectModel(payload);
+                    await this.robotConnectionUI?.connect();
+                    if (payload.autoSync && this.robotConnectionUI?.state === 'connected') {
+                        await this.robotConnectionUI.setSyncControl?.(true, { silent: true });
+                    }
+                    result = this._rmeCommandStatus();
+                    ok = result.state === 'connected';
+                    if (!ok) error = result.stateMessage || 'RME 连接失败';
+                } else if (command === 'disconnect') {
+                    this.robotConnectionUI?.disconnect?.();
+                    result = this._rmeCommandStatus();
+                    ok = true;
+                } else if (command === 'setSyncControl') {
+                    await this.robotConnectionUI?.setSyncControl?.(Boolean(payload.enabled), { silent: true });
+                    result = this._rmeCommandStatus();
+                    ok = result.syncControlEnabled === Boolean(payload.enabled);
+                    if (!ok) error = '同步控制状态未生效，请确认遥测已就绪';
+                } else if (command === 'getCapabilities') {
+                    result = this._rmeCapabilities();
+                    ok = true;
+                } else if (command === 'getStatus') {
+                    result = this._rmeCommandStatus();
+                    ok = true; 
+                } else if (command === 'sendControl') {
+                    const message = payload.message || {};
+                    const type = message.type;
+                    if (!type) throw new Error('sendControl 缺少 message.type');
+                    const fields = { ...message };
+                    delete fields.type;
+                    delete fields.version;
+                    delete fields.requestId;
+                    const ack = await this.robotConnectionUI?.client?.request?.(type, fields, 8000);
+                    result = { ack, ...this._rmeCommandStatus() };
+                    ok = Boolean(ack?.accepted);
+                    if (!ok) error = ack?.reason || '控制命令未被接受';
+                } else {
+                    error = `未知命令: ${command}`;
+                }
+            } catch (caught) {
+                error = caught?.message || String(caught);
+            }
+
+            post({
+                source: 'robotmotion-editor',
+                type: 'rme-response',
+                version: 1,
+                timestamp: Date.now(),
+                id,
+                command,
+                ok,
+                result,
+                error
+            });
+        });
+
+        this._postParentEvent?.('bridge-ready', this._rmeCommandStatus());
+    }
+
+    _rmeSetAddress(address) {
+        if (!address) return;
+        const input = document.getElementById('robot-device-address');
+        if (!input) return;
+        input.value = String(address);
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    async _rmeSelectModel(payload) {
+        await this.robotCatalogUI?.ready;
+        const entries = this.robotCatalogUI?.entries || [];
+        let entry = payload.modelId ? entries.find(item => item.id === payload.modelId) : null;
+        if (!entry && payload.model) {
+            const candidates = entries.filter(item => item.model === payload.model);
+            entry = candidates.find(item => payload.endEffector && item.endEffector === payload.endEffector)
+                || candidates.find(item => item.default)
+                || candidates[0]
+                || null;
+        }
+        if (!entry) throw new Error(`未找到 RME 机型变体: ${payload.modelId || payload.model || ''}`);
+        const select = document.getElementById('robot-catalog-select');
+        if (select) select.value = entry.id;
+        const ok = await this.robotCatalogUI?.select(entry.id);
+        if (!ok) throw new Error(`RME 机型加载失败: ${entry.id}`);
+        return { modelId: entry.id, model: entry.model, label: entry.label };
+    }
+
+    _rmeCommandStatus() {
+        const connection = this.robotConnectionUI;
+        const device = connection?.device || null;
+        return {
+            state: connection?.state || 'idle',
+            stateMessage: connection?.stateMessage || '',
+            deviceId: device?.id || device?.name || null,
+            deviceName: device?.name || null,
+            connected: Boolean(connection?.client?.connected),
+            syncControlEnabled: Boolean(connection?.syncControlEnabled),
+            address: document.getElementById('robot-device-address')?.value || '',
+            modelId: this.robotCatalogUI?.currentId || null,
+            model: this.robotCatalogUI?.currentModel?.() || null
+        };
+    }
+
+    _rmeCapabilities() {
+        const connection = this.robotConnectionUI;
+        const device = connection?.device || null;
+        const model = connection?.poseController?.model || this.poseController?.model || null;
+        const deviceJoints = (device?.joints || []).map(joint => ({
+            name: joint?.name,
+            group: joint?.group || null,
+            controllable: joint?.controllable !== false
+        }));
+        const modelJoints = [];
+        model?.joints?.forEach((joint, name) => {
+            if (!isScalarJoint(joint) || isPassiveHandJoint(joint)) return;
+            modelJoints.push({
+                name,
+                sdkName: MODEL_TO_SDK_JOINTS[name] || name,
+                group: inferJointGroup(name, joint),
+                part: classifyJointPart(name),
+                type: joint?.type || null
+            });
+        });
+        return {
+            deviceId: device?.id || null,
+            modelId: this.robotCatalogUI?.currentId || null,
+            capabilities: device?.capabilities || {},
+            hands: device?.hands || {},
+            deviceJoints,
+            modelJoints
+        };
     }
 
     /**

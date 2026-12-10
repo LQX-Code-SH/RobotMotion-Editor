@@ -77,6 +77,52 @@ export function legJointNames(device) {
 }
 
 /**
+ * URDF/模型关节名 → RME SDK 关节名。
+ * Dex 仿真模型使用 *_joint 命名，而设备档案使用 left/right_* SDK 名。
+ */
+export const MODEL_TO_SDK_JOINTS = {
+    shoulder_pitch_l_joint: 'left_shoulder_pitch',
+    shoulder_roll_l_joint: 'left_shoulder_roll',
+    shoulder_yaw_l_joint: 'left_shoulder_yaw',
+    elbow_pitch_l_joint: 'left_elbow_pitch',
+    elbow_yaw_l_joint: 'left_wrist_yaw',
+    wrist_pitch_l_joint: 'left_wrist_pitch',
+    wrist_roll_l_joint: 'left_wrist_roll',
+    shoulder_pitch_r_joint: 'right_shoulder_pitch',
+    shoulder_roll_r_joint: 'right_shoulder_roll',
+    shoulder_yaw_r_joint: 'right_shoulder_yaw',
+    elbow_pitch_r_joint: 'right_elbow_pitch',
+    elbow_yaw_r_joint: 'right_wrist_yaw',
+    wrist_pitch_r_joint: 'right_wrist_pitch',
+    wrist_roll_r_joint: 'right_wrist_roll',
+    head_pitch_joint: 'head_pitch',
+    head_yaw_joint: 'head_yaw',
+    waist_pitch_joint: 'waist_pitch',
+    waist_roll_joint: 'waist_roll',
+    waist_yaw_joint: 'waist_yaw',
+    left_thumb_metacarpal_joint: 'left_thumb_metacarpal',
+    left_thumb_proximal_joint: 'left_thumb_proximal',
+    left_index_proximal_joint: 'left_index_proximal',
+    left_middle_proximal_joint: 'left_middle_proximal',
+    left_ring_proximal_joint: 'left_ring_proximal',
+    left_pinky_proximal_joint: 'left_pinky_proximal',
+    right_thumb_metacarpal_joint: 'right_thumb_metacarpal',
+    right_thumb_proximal_joint: 'right_thumb_proximal',
+    right_index_proximal_joint: 'right_index_proximal',
+    right_middle_proximal_joint: 'right_middle_proximal',
+    right_ring_proximal_joint: 'right_ring_proximal',
+    right_pinky_proximal_joint: 'right_pinky_proximal'
+};
+
+const SDK_TO_MODEL_JOINTS = Object.fromEntries(
+    Object.entries(MODEL_TO_SDK_JOINTS).map(([model, sdk]) => [sdk, model])
+);
+
+export function sdkJointToModelName(name) {
+    return SDK_TO_MODEL_JOINTS[name] || name;
+}
+
+/**
  * 从整机位姿中筛出可下发的关节。
  *
  * - 只保留设备档案里存在且 `controllable !== false` 的关节
@@ -101,9 +147,10 @@ export function filterSyncPose(pose, device) {
 
     const allowedSet = new Set(allowed);
     for (const [name, value] of Object.entries(pose)) {
-        if (!allowedSet.has(name)) continue;
+        const sdkName = MODEL_TO_SDK_JOINTS[name] || name;
+        if (!allowedSet.has(sdkName)) continue;
         if (!Number.isFinite(value)) continue;
-        targets[name] = value;
+        targets[sdkName] = value;
     }
     return targets;
 }

@@ -8,6 +8,7 @@ import {
     missingSyncJointStates,
     syncInterpolationDuration,
     syncJointNames,
+    sdkJointToModelName,
     HAND_STREAM_INTERVAL_MS,
     HAND_SYNC_EPSILON,
     SYNC_SEND_INTERVAL_MS
@@ -78,7 +79,9 @@ export class RobotConnectionUI {
         animationWorkspace,
         sceneManager,
         endEffectorIKControls = null,
-        robotGhost = null
+        robotGhost = null,
+        onStateChange = null,
+        desiredDeviceId = null
     }) {
         this.poseController = poseController;
         this.animationWorkspace = animationWorkspace;
@@ -87,6 +90,8 @@ export class RobotConnectionUI {
         this.robotGhost = robotGhost;
         this.ghostVisible = true;
         this.onDeviceChange = null;   // (device|null) 连接建立/断开时通知外部（如部署面板同步端口）
+        this.onStateChange = onStateChange; // (state, message) 连接状态变化通知
+        this.desiredDeviceId = desiredDeviceId; // 父窗口可指定 station 中的目标设备
 
         this.client = new RobotBridgeClient();
         this.device = null;              // 当前连接的设备档案
@@ -118,6 +123,8 @@ export class RobotConnectionUI {
         this._pendingHandTargets = null;
         this._lastStatusAt = 0;          // 本机收到遥测的时间（不用真机时钟，避免时钟差）
         this._autoSyncAfterMove = false; // 本次轨迹完成后自动读取真机姿态
+        this._lastMotionTargets = null;   // 最近一次轨迹目标，用于结束到位校验
+        this._motionVerifyTimer = null;
         this._syncFromRobotTimer = null;
         this.logLines = [];
         this.maxLogLines = 200;
@@ -278,12 +285,20 @@ export class RobotConnectionUI {
         }
         Object.assign(pose, hand.pose);
 
-        const ghostStates = { ...states };
+        const modelPose = {};
+        for (const [name, value] of Object.entries(pose)) {
+            modelPose[sdkJointToModelName(name)] = value;
+        }
+
+        const ghostStates = {};
+        for (const [name, state] of Object.entries(states)) {
+            ghostStates[sdkJointToModelName(name)] = state;
+        }
         for (const [name, angle] of Object.entries(hand.pose)) {
             ghostStates[name] = { position: angle };
         }
 
-        this.poseController.applyPose(pose, { source: 'robot' });
+        this.poseController.applyPose(modelPose, { source: 'robot' });
         this.robotGhost?.setPose(ghostStates);
         this.appendLog('system', `已读取真机姿态（${Object.keys(states).length} 关节`
             + `${hand.matched ? ` + ${hand.matched} 手指` : ''}）到视口。`);
@@ -632,9 +647,13 @@ export class RobotConnectionUI {
      */
     async _ensureEnabled() {
         if (this.client.status?.estop) return false;
-        // 遥测有 50ms 级延迟：刚释放完立刻下发时 status.enabled 可能还是旧值，
-        // 所以这里无条件补一次 enable（桥接侧幂等），而不是只看 status。
         const wasEnabled = this.client.status?.enabled;
+        const age = this._telemetryAgeMs();
+        // 状态仍在有效期内且已使能时直接放行，避免 50Hz 流式控制期间
+        // 每个动作前再发 enable 造成 ACK 排队与超时。
+        if (wasEnabled && age !== null && age <= TELEMETRY_MAX_AGE_MS) return true;
+        // 遥测有 50ms 级延迟：刚释放完立刻下发时 status.enabled 可能还是旧值，
+        // 所以必要时补一次 enable（桥接侧幂等）。
         const ack = await this.client.enable();
         if (ack?.accepted === false) {
             this.appendLog('error', `自动使能失败：${ack.reason || '未知原因'}`);
@@ -672,6 +691,10 @@ export class RobotConnectionUI {
     }
 
     // ---------- 连接 ----------
+
+    setDesiredDeviceId(deviceId) {
+        this.desiredDeviceId = deviceId ? String(deviceId) : null;
+    }
 
     async connect() {
         if (this.state === 'connecting') return;
@@ -719,8 +742,11 @@ export class RobotConnectionUI {
         const devices = await this._onlineDevices(stationUrl);
         if (!devices.length) throw new Error('未发现设备');
 
-        const device = devices[0];
-        const urls = [device.directUrl, device.proxyUrl].filter(Boolean);
+        const device = (this.desiredDeviceId && devices.find(item => item.id === this.desiredDeviceId))
+            || devices[0];
+        // 优先走 station 代理：直连设备端口在场景重启后可能残留半开连接，
+        // 表现为 status 仍更新但控制 ACK 丢失；代理会随 station 一起重建。
+        const urls = [device.proxyUrl, device.directUrl].filter(Boolean);
         if (!urls.length) throw new Error('未发现设备（设备没有可用连接地址）');
 
         let lastError = null;
@@ -904,6 +930,7 @@ export class RobotConnectionUI {
     _setState(state, message = '') {
         this.state = state;
         this.stateMessage = message;
+        this.onStateChange?.(state, message);
         this.updateConnectionInfo();
         // 动画编辑器的“真机播放”按钮跟随连接状态与同步控制状态
         this._updateAnimationRobotControls();
@@ -1271,8 +1298,12 @@ export class RobotConnectionUI {
     }
 
     /** 等待真机遥测覆盖全部上肢关节（含手状态），供开启同步前把关。 */
-    async _waitForSyncTelemetry({ timeoutMs = 3000 } = {}) {
-        const expectHands = (this.device?.hands?.vendor || 'none') !== 'none';
+    async _waitForSyncTelemetry({ timeoutMs = 10000 } = {}) {
+        // 仿真 bridge 的 hand vendor 已声明，但 hands.sides 为空，手部关节走 jointStates；
+        // 只有明确列出 left/right 手侧的设备才要求额外 hands 遥测。
+        const configuredHands = Object.keys(this.device?.hands?.sides || {});
+        const expectHands = (this.device?.hands?.vendor || 'none') !== 'none'
+            && configuredHands.length > 0;
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
             if (!this.client.connected || !this.device) {
@@ -1608,6 +1639,11 @@ export class RobotConnectionUI {
         this._setMotionBusy(true);
         this._syncSuspended = true;
         this._lastSentPose = null;
+        this._lastMotionTargets = null;
+        if (this._motionVerifyTimer) {
+            clearTimeout(this._motionVerifyTimer);
+            this._motionVerifyTimer = null;
+        }
         this._clearMotionTimer();
 
         try {
@@ -1621,6 +1657,7 @@ export class RobotConnectionUI {
             if (!ack?.accepted) {
                 throw new Error(ack?.reason || '轨迹被拒绝');
             }
+            this._lastMotionTargets = { ...targets };
             this.appendLog('system', `已下发${label}：${names.length} 关节 / ${seconds}s / 峰值 ≤ ${speedDeg}°/s（轨迹 ${ack.trajectoryId}）。`);
             this._autoSyncAfterMove = true;
             this._startHandMove(handPlan, plan.durationMs);
@@ -2070,15 +2107,16 @@ export class RobotConnectionUI {
                 if (this.robotGhost && this.ghostVisible) {
                     // 幽灵层也带上手指：关节状态里没有手指，用归一化手部状态换算
                     const hand = this._handPoseFromStatus(status);
+                    const merged = {};
+                    for (const [name, state] of Object.entries(status.jointStates)) {
+                        merged[sdkJointToModelName(name)] = state;
+                    }
                     if (hand.matched) {
-                        const merged = { ...status.jointStates };
                         for (const [name, angle] of Object.entries(hand.pose)) {
                             merged[name] = { position: angle };
                         }
-                        this.robotGhost.setPose(merged);
-                    } else {
-                        this.robotGhost.setPose(status.jointStates);
                     }
+                    this.robotGhost.setPose(merged);
                 }
             }
             this._updateTelemetry(status);
@@ -2091,6 +2129,7 @@ export class RobotConnectionUI {
             this._syncSuspended = false;
             this._lastSentPose = null;
             this.appendLog('system', `轨迹 ${msg.trajectoryId} 执行完成。`);
+            this._scheduleMotionVerify(msg.trajectoryId);
             // 「发送当前位姿 / 回零」完成后，自动读一次真机实际姿态回填视口
             const autoSync = this._autoSyncAfterMove;
             this._autoSyncAfterMove = false;
@@ -2110,6 +2149,34 @@ export class RobotConnectionUI {
         this.client.onBridgeError = (msg) => {
             this._logSyncIssue('error', `真机桥接拒绝：${msg.message || msg.code || '未知错误'}`);
         };
+    }
+
+    _scheduleMotionVerify(trajectoryId) {
+        if (this._motionVerifyTimer) clearTimeout(this._motionVerifyTimer);
+        const targets = this._lastMotionTargets;
+        if (!targets) return;
+        this._motionVerifyTimer = setTimeout(() => {
+            this._motionVerifyTimer = null;
+            const states = this.lastJointStates || {};
+            const entries = Object.entries(targets).filter(([name]) => Number.isFinite(states[name]?.position));
+            if (!entries.length) return;
+            const mismatches = entries
+                .map(([name, target]) => {
+                    const actual = states[name].position;
+                    return { name, target, actual, error: Math.abs(actual - target) };
+                })
+                .filter((item) => item.error > 0.15)
+                .sort((a, b) => b.error - a.error);
+            if (mismatches.length) {
+                const detail = mismatches.slice(0, 4)
+                    .map((item) => `${item.name} 目标 ${item.target.toFixed(3)} / 实际 ${item.actual.toFixed(3)} / 偏差 ${(item.error * 180 / Math.PI).toFixed(1)}°`)
+                    .join('；');
+                this.appendLog('warning', `轨迹 ${trajectoryId} 已发送，但 ${mismatches.length}/${entries.length} 个关节未到位：${detail}`);
+            } else {
+                this.appendLog('system', `轨迹 ${trajectoryId} 终点校验通过：${entries.length} 个可控关节已到位。`);
+            }
+            this._lastMotionTargets = null;
+        }, 600);
     }
 
     _updateTelemetry(status) {
@@ -2140,7 +2207,7 @@ export class RobotConnectionUI {
         let max = null;
         for (const [name, state] of Object.entries(states)) {
             if (!allowed.has(name)) continue;
-            const target = this.poseController.getJointValue?.(name);
+            const target = this.poseController.getJointValue?.(sdkJointToModelName(name));
             if (typeof target !== 'number' || typeof state?.position !== 'number') continue;
             const diff = Math.abs(state.position - target) * 180 / Math.PI;
             if (!Number.isFinite(diff)) continue;
